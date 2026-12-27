@@ -19,7 +19,11 @@ const honest = await startMock({ numbers: "seven", site: sites.newApi({ spent: (
 const cheat = await startMock({ inject: true, dropSystem: true, rewrite: true, signing: "repeat", refusesAs: "claude-sonnet-5-5", depth: 0.38, wrong: [QUESTIONS[4].q, QUESTIONS[6].q], noCache: true, site: { ...sites.sub2api({ spent: () => used("cheat").cost * 1.35, calls: () => used("cheat").calls }), "GET /api/upstream-status": poolPanel([[46, 58], [31, 66], [52, 71], [18, 49], null, [40, 62], [27, 55], [38, 60]]) } });
 const fresh = await startMock({ numbers: "seven", depth: 0.72, noCache: true, rewrite: true });
 
+// 用户自己填地址和密钥的站，没有加进 Magpie。
+const mine = await startMock({ site: { ...sites.newApi({ logs: () => Array.from({ length: 18 }, (_, i) => ({ type: 2, quota: 34_000, created_at: Math.floor(Math.max(new Date().setHours(0, 0, 0, 0), Date.now() - i * 300_000) / 1000), prompt_tokens: 900, completion_tokens: 1400, other: JSON.stringify({ claude: true, cache_tokens: 52_000, cache_write_tokens: 1800 }) })) }), "GET /api/usage/token/": () => ({ data: { total_available: 12_300_000 } }) } });
+
 const dir = mkdtempSync(join(tmpdir(), "relay-demo-"));
+writeFileSync(join(dir, "plugin-auth.json"), JSON.stringify({ "relay-usage": { type: "api", key: mine.key, metadata: { baseUrl: mine.url } } }));
 const relay = (id, name, mock) => ({ id, name, key: mock.key, chat: `${mock.url}/v1`, anthropic: mock.url, models: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"] });
 writeFileSync(join(dir, "providers.json"), JSON.stringify({ providers: [relay("fresh", "示例新站", fresh), relay("honest", "示例老实站", honest), relay("cheat", "示例掺水站", cheat), { id: "codex", name: "示例订阅账号" }] }));
 

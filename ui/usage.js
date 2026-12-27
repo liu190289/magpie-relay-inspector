@@ -88,6 +88,7 @@ function costNote({ rows, totals }) {
 }
 
 function costCell(r) {
+  if (r.unknown) return el("span", { title: r.waiting ? "正在读取" : r.billError ? `没有读到：${r.billError}` : "这个中转站没有开放费用查询" }, "—");
   const rough = r.basis === "list" && (r.relay || r.login) && r.cost > 0;
   const about = () => {
     if (r.basis === "bill") return r.partial ? "账单不完整" : r.converted ? "实际扣费，按充值折扣折算" : r.ratio !== null && Math.abs(r.ratio - 1) > 0.005 ? `公开价 ×${Number(r.ratio.toFixed(2))}` : "实际扣费";
@@ -112,7 +113,7 @@ function renderUsage(stagger) {
       node.disabled = false;
     }
   })], "usage");
-  swap($("legend"), "每小时用掉的 token，浅色部分来自缓存");
+  swap($("legend"), `每小时用掉的 token${rows.some((r) => r.own && r.tokens) ? "（只有经过 Magpie 的）" : ""}，浅色部分来自缓存`);
   setColumn(0, { name: "剩余额度", ...purse(rows) });
   setColumn(1, { name: "Token", value: short(totals.tokens), note: `其中输出 ${short(totals.output)}` });
   setColumn(2, { name: "缓存命中", value: percent(totals.hitRate), note: totals.hitRate === null ? "还没有用量" : `${short(totals.cacheRead)} 来自缓存` });
@@ -149,7 +150,7 @@ const quietly = (node, key, draw) => {
 function renderUsageDetails() {
   const { rows } = usage;
   const limited = rows.filter((r) => r.pool || r.limits.length);
-  const relays = state.providers.filter((p) => p.relay && !p.off);
+  const relays = rows.filter((r) => r.relay);
   const quotas = $("quotas");
   quotas.hidden = !limited.length && !relays.length;
   $("quota-list").hidden = !limited.length;
@@ -170,7 +171,7 @@ function renderUsageDetails() {
     rows.map((r) => el("div", { className: "line" },
       el("span", {}, el("b", {}, r.name), el("small", {}, r.relay ? "中转站" : r.login ? "订阅账号" : "官方渠道")),
       el("span", { title: r.balanceError || null }, purseText(r)),
-      costCell(r), el("span", {}, short(r.tokens)), el("span", {}, String(r.calls)),
+      costCell(r), el("span", {}, r.uncounted ? "—" : short(r.tokens)), el("span", {}, r.uncounted && !r.calls ? "—" : String(r.calls)),
       el("span", { className: "hit" }, el("i", { className: "track" }, r.hitRate > 0 && el("i", { className: "fill", style: `width:${r.hitRate * 100}%` })), percent(r.hitRate)))),
   ] : [el("p", { className: "empty" }, "今天还没有用量，也没有能显示额度的供应商。")]));
 }
@@ -209,10 +210,10 @@ $("pool-form").addEventListener("submit", async (event) => {
 });
 
 /* 菜单栏 */
-const cards = (value) => usage?.cards[value]?.balance.split(" · ") || [];
+const cards = (value) => usage?.cards[value]?.balance?.split(" · ").filter(Boolean) || [];
 function renderPreview() {
   const parts = cards(source.value);
-  const pairs = [];
+  const pairs = parts.length ? [] : [el("span", {}, el("i", {}, "还没有中转站"))];
   for (let i = 0; i < parts.length; i += 2) pairs.push(el("span", {}, parts.slice(i, i + 2).map((p) => el("i", {}, p))));
   swap($("preview"), [el("b", {}, "中"), ...pairs], parts.join());
 }

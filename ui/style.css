@@ -213,6 +213,7 @@ figcaption { margin-top: 10px; font-size: 13px; color: var(--muted); text-wrap: 
 .reset { font-size: 13px; font-variant-numeric: tabular-nums; }
 .reset small { margin-left: 8px; }
 .hint { max-width: 46em; margin-bottom: 14px; font-size: 13px; color: var(--muted); text-wrap: pretty; }
+.providers + .hint { margin-top: 22px; }
 #pool-form .fields { grid-template-columns: 1fr 1.7fr; }
 .wrong { margin-top: 10px; font-size: 13px; color: var(--signal-ink); }
 /* 签名：左边是纹路，右边是两次核对的结果 */
