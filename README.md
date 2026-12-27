@@ -6,15 +6,22 @@
 
 ## 安装
 
-```bash
-git clone https://github.com/liu190289/magpie-relay-inspector.git
-```
+从 GitHub 一键安装：
 
 ```bash
+magpie plugin add github:liu190289/magpie-relay-inspector
+```
+
+或者本地克隆后安装：
+
+```bash
+git clone https://github.com/liu190289/magpie-relay-inspector.git
 magpie plugin add "$PWD/magpie-relay-inspector"
 ```
 
 需要 Magpie 0.1.1340 或更新版本。装好后，侧边栏会出现“中转站检测”；也可以在供应商的右键菜单里点“检测中转站”。
+
+> 内置默认中转站预设为 **Lyn-Relay**（`https://api.lyn-relay.win`，号池页 `https://api.lyn-relay.win/quota`，人民币计费），检测其他任意中转站时直接覆盖地址或选用 Magpie 已有供应商即可。检测遇到 `401` / `403` / `429` / `529` / `530` / 超时等报错时，会自动给出中文人话诊断与排查建议。
 
 ## 用官方 Claude Code 检测
 

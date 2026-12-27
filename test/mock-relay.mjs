@@ -235,6 +235,18 @@ export async function startMock(mode = "honest", { delay = 0 } = {}) {
     send({ choices: [], usage });
     res.end("data: [DONE]\n\n");
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  // Windows 动态端口池可能分配到 WHATWG Fetch 禁止的端口（如 IRC 6665–6669），遇到时换一个端口。
+  const BAD_PORTS = new Set([6000, 6665, 6666, 6667, 6668, 6669, 6697, 10080]);
+  const rejected = [];
+  for (;;) {
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    if (!BAD_PORTS.has(server.address().port)) break;
+    const holder = createServer();
+    const bad = server.address().port;
+    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => holder.listen(bad, "127.0.0.1", resolve).once("error", resolve));
+    rejected.push(holder);
+  }
+  for (const holder of rejected) holder.close();
   return { url: `http://127.0.0.1:${server.address().port}`, key: KEY, calls, visits, flags, options, close: () => { server.closeAllConnections(); return new Promise((r) => server.close(r)); } };
 }

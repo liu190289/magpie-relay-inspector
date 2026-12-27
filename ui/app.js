@@ -13,7 +13,7 @@ const TYPICAL = {
 const NEW = "\nnew"; // 供应商的编号里不会有换行，不怕撞名
 const CLAUDE = /claude|opus|sonnet|haiku|fable/i;
 
-let state = { providers: [], checks: [], official: [], baselines: {}, menuBar: {}, pools: {}, currencies: {} };
+let state = { providers: [], checks: [], official: [], baselines: {}, menuBar: {}, pools: {}, currencies: {}, defaultRelay: { name: "Lyn-Relay", host: "api.lyn-relay.win", origin: "https://api.lyn-relay.win", poolUrl: "https://api.lyn-relay.win/quota", rechargeUrl: "https://api.lyn-relay.win/purchase" } };
 let models = {};
 let jobs = [];
 let tab = "check";
@@ -97,6 +97,7 @@ function fillModels(value) {
   const manual = !provider;
   $("extra").toggleAttribute("data-on", manual);
   $("extra").firstElementChild.inert = !manual;
+  if (manual && !$("baseUrl").value.trim() && state.defaultRelay?.origin) $("baseUrl").value = state.defaultRelay.origin;
   const own = provider ? [...new Set([...provider.models, ...(models[provider.id] || [])])] : [];
   // 还不知道中转站有哪些模型时，列出自带官方数据的 Claude 型号。
   const names = own.length || (provider && !provider.relay) ? own : state.official;
@@ -427,7 +428,8 @@ function checkScene() {
       if (!entry) return job && !running ? null : { title, note: job ? "还没轮到" : "还没测" };
       if (entry.ms === null) return { title, note: `已等 ${seconds(performance.now() - (started.get(`${job.id}-${i}`) ?? performance.now()))}` };
       const speed = [entry.ttftMs != null && `首字 ${msText(entry.ttftMs)}`, entry.tps != null && `${entry.tps} tok/s`].filter(Boolean).join(" · ");
-      return { title: entry.label, note: [seconds(entry.ms), speed, entry.note].filter(Boolean).join("，") };
+      const diag = entry.diagnosis ? `${entry.diagnosis.title}（${entry.diagnosis.advice}）` : "";
+      return { title: entry.label, note: [seconds(entry.ms), speed, diag || entry.note].filter(Boolean).join("，") };
     },
   };
 }

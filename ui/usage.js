@@ -181,17 +181,27 @@ function renderUsageDetails() {
     const w = tightest(limitsOf(r));
     return r.balance || (w ? `剩 ${leftOf(w)}%` : r.balanceError ? "没有读到" : "—");
   };
+  const lowBalance = (r) => {
+    const m = /^[$¥￥](\d+(?:\.\d+)?)$/.exec(r.balance || "");
+    if (!m) return false;
+    const val = Number(m[1]);
+    return r.currency === "CNY" ? val < 5 : val < 1;
+  };
+  const isDefaultRelay = (r) => state.defaultRelay?.host && (r.host === state.defaultRelay.host || r.name === state.defaultRelay.host);
   quietly($("providers"), JSON.stringify([rows, state.currencies]), () => (rows.length ? [
     el("div", { className: "heads" }, ["供应商", "额度", "费用", "Token", "请求", "缓存命中"].map((h) => el("span", {}, h))),
     rows.map((r) => {
       const curSet = (state.currencies || {})[r.id] || "";
+      const low = lowBalance(r);
       return el("div", { className: "line" },
         el("span", {},
           el("b", {}, r.name),
           el("small", {},
             r.relay ? "中转站" : r.login ? "订阅账号" : "官方渠道",
             r.relay && el("button", { type: "button", className: "cur-btn", title: "切换该中转站显示币种（自动 / ¥ / $）", onclick: guard(() => cycleCurrency(r.id)) }, curSet ? CURRENCY_LABEL[curSet] : (r.currency === "CNY" ? "¥" : "$")))),
-        el("span", { title: r.balanceError || null }, purseText(r)),
+        el("span", { title: r.balanceError || (low ? "余额较低，建议提前充值避免触发并发预扣 429" : null), className: low ? "low-bal" : null },
+          purseText(r),
+          low && isDefaultRelay(r) && state.defaultRelay?.rechargeUrl && el("a", { className: "topup-link", href: state.defaultRelay.rechargeUrl, target: "_blank", rel: "noopener noreferrer" }, "充值")),
         costCell(r), el("span", {}, r.uncounted ? "—" : short(r.tokens)), el("span", {}, r.uncounted && !r.calls ? "—" : String(r.calls)),
         el("span", { className: "hit" }, el("i", { className: "track" }, r.hitRate > 0 && el("i", { className: "fill", style: `width:${r.hitRate * 100}%` })), percent(r.hitRate)));
     }),
@@ -206,6 +216,7 @@ async function savePool(provider, url) {
 $("pool-open").addEventListener("click", () => {
   $("pool-open").hidden = true;
   $("pool-form").hidden = false;
+  if (!$("pool-url").value.trim() && state.defaultRelay?.poolUrl) $("pool-url").value = state.defaultRelay.poolUrl;
   enter($("pool-form"));
   $("pool-url").focus();
 });

@@ -106,9 +106,15 @@ function finding({ level, title, detail, evidence }) {
     : el("details", { className: "finding" }, el("summary", {}, head, chevron()), el("div", { className: "evidence" }, facts(evidence)));
 }
 
+function diagnosisBox(d) {
+  return el("div", { className: "diag" },
+    el("div", {}, el("b", {}, `诊断：${d.title}`), el("p", {}, d.advice)),
+    d.actionUrl && el("a", { className: "quiet", href: d.actionUrl, target: "_blank", rel: "noopener noreferrer" }, d.actionLabel || "去处理"));
+}
+
 function section(job, check) {
-  const { level, summary, findings, viz } = check.result;
+  const { level, summary, findings, viz, diagnosis } = check.result;
   return el("section", { className: "section", id: `${job.id}-${check.id}` },
     el("header", {}, el("div", {}, el("h3", {}, check.name), badge(level))),
-    el("div", { className: "body" }, el("p", { className: "lead" }, summary), viz && FIGURES[check.id](viz), findings.length > 0 && el("div", { className: "findings" }, findings.map(finding))));
+    el("div", { className: "body" }, el("p", { className: "lead" }, summary), diagnosis && diagnosisBox(diagnosis), viz && FIGURES[check.id](viz), findings.length > 0 && el("div", { className: "findings" }, findings.map(finding))));
 }

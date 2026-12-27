@@ -123,6 +123,10 @@ input.value::placeholder, .extra input::placeholder { color: var(--muted); opaci
 .quiet:active:enabled { scale: .97; }
 .quiet:disabled { color: var(--muted); }
 .quiet[data-active] { background: color-mix(in srgb, var(--accent) 13%, var(--card)); color: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--line)); font-weight: 600; }
+a.quiet { display: inline-flex; align-items: center; text-decoration: none; color: inherit; }
+.diag { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 15px; border-radius: 10px; background: color-mix(in srgb, var(--signal) 7%, var(--card)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--signal) 26%, var(--line)); font-size: 13px; }
+.diag b { display: block; color: var(--signal-ink); }
+.diag p { margin-top: 2px; color: var(--fg-2); }
 
 /* 数字滚动 */
 .number { display: inline-flex; vertical-align: baseline; font-variant-numeric: tabular-nums; }
@@ -259,6 +263,9 @@ td { border-top: 1px solid var(--line); min-width: 5em; }
 .providers small { line-height: 1.5; }
 .cur-btn { margin-left: 8px; padding: 0 6px; height: 18px; border-radius: 5px; background: var(--wash); color: var(--fg-2); font-size: 11px; line-height: 18px; vertical-align: middle; cursor: pointer; transition: background .15s, color .15s; }
 .cur-btn:hover { background: color-mix(in srgb, var(--accent) 15%, var(--bg)); color: var(--accent); }
+.low-bal { color: var(--signal-ink); }
+.topup-link { display: inline-block; margin-left: 6px; padding: 0 6px; height: 18px; border-radius: 5px; background: color-mix(in srgb, var(--signal) 12%, var(--card)); color: var(--signal-ink); font-size: 11px; line-height: 18px; text-decoration: none; }
+.topup-link:hover { background: var(--signal); color: #fff; }
 .heads { font-size: 13px; color: var(--muted); }
 .hit { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
 .hit .track { flex: 1; max-width: 84px; height: 6px; }
