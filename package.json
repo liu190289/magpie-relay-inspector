@@ -1,0 +1,67 @@
+{
+  "name": "magpie-relay-inspector",
+  "version": "0.1.0",
+  "description": "Check AI API relays in magpie: hidden prompt injection, whether Claude is genuine, reduced thinking and cache reads, plus what each relay really charged today, remaining quota and reset times in the menu bar.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "lib",
+    "page",
+    "ui",
+    "vendor",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node --test test/*.test.mjs",
+    "demo": "node test/demo.mjs"
+  },
+  "engines": {
+    "magpie": ">=0.1.1340",
+    "node": ">=22"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-page",
+    "magpie-plugin",
+    "relay",
+    "audit"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "name": "中转站检测",
+    "summary": {
+      "zh": "检测中转站的提示词注入、模型真伪、模型智商和缓存读取，按真实扣费统计今日费用，并在菜单栏显示剩余额度和重置时间。",
+      "en": "Check relays for prompt injection, genuine models, reduced thinking and cache reads; show today's real charges, remaining quota and reset times in the menu bar."
+    },
+    "page": {
+      "title": "Relay Inspector",
+      "titles": {
+        "zh": "中转站检测",
+        "en": "Relay Inspector"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3519,
+        "option": "port"
+      }
+    },
+    "actions": [
+      {
+        "id": "inspect",
+        "menu": "provider",
+        "title": "Inspect relay",
+        "titles": {
+          "zh": "检测中转站"
+        }
+      }
+    ],
+    "options": {
+      "port": 3519
+    },
+    "permissions": []
+  }
+}

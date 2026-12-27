@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { createServer, request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { toCard } from "../lib/menubar.mjs";
+import { startService } from "../lib/server.mjs";
+import { poolPanel, startMock } from "./mock-relay.mjs";
+
+let mock, gateway, service, dir, saved = [];
+const loadBank = async () => ({ builtAt: "测试", analyze: () => ({ decision: "scored", probability: 0.9, results: [{ model: "claude-opus-5-6", display_name: "claude-opus-5-6", family_name: "", probability: 0.9 }] }) });
+
+before(async () => {
+  mock = await startMock("honest");
+  dir = mkdtempSync(join(tmpdir(), "relay-inspector-"));
+  writeFileSync(join(dir, "providers.json"), JSON.stringify({ providers: [
+    { id: "relay", name: "测试中转", key: mock.key, chat: `${mock.url}/v1`, anthropic: mock.url, models: ["claude-opus-5-6"] },
+    { id: "official", name: "官方", preset: "deepseek", key: "sk-official-secret", chat: "https://official.invalid/v1", models: [] },
+    { id: "sub", name: "订阅" },
+  ] }));
+  gateway = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/v1/models") return res.end(JSON.stringify({ data: [{ id: "relay/claude-opus-5-6" }, { id: "relay/vendor/x" }, { id: "bare" }] }));
+    if (req.url.startsWith("/v1/magpie/usage")) return res.end(JSON.stringify({ cache_hit_rate: 0.8, series: [{ label: "08", calls: 4, input: 1000, output: 500, cache_read: 4000, cost: 0.25 }], providers: [{ id: "relay", provider: "relay", calls: 4, input: 1000, output: 500, cache_read: 4000, cache_write: 0, cost: 0.25, cache_hit_rate: 0.8 }] }));
+    res.end(JSON.stringify({ data: [{ provider: "relay", kind: "balance", balance: "$12.50", windows: [] }, { provider: "sub", kind: "subscription", windows: [{ name: "5 hours", used: 38.2 }] }, { provider: "official", windows: [], error: "HTTP 500" }] }));
+  });
+  await new Promise((r) => gateway.listen(0, "127.0.0.1", r));
+  service = await startService({ port: 0, dataDir: join(dir, "data"), configDir: dir, gateway: `http://127.0.0.1:${gateway.address().port}` }, { probeOptions: { waitMs: 0, retryMs: 5, loadBank }, downloads: dir, client: { auth: { set: async (entry) => void saved.push(entry) } } });
+});
+after(async () => {
+  await service.close();
+  await mock.close();
+  gateway.closeAllConnections();
+  gateway.close();
+});
+
+const call = async (path, { method = "GET", body, headers = {} } = {}) => {
+  const response = await fetch(`http://127.0.0.1:${service.port}/${path}`, { method, headers: { authorization: `Bearer ${service.token}`, ...headers }, body: body && JSON.stringify(body) });
+  const text = await response.text();
+  return { status: response.status, headers: response.headers, text, json: response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : null };
+};
+const finish = async (id) => {
+  for (;;) {
+    const { json } = await call(`api/jobs/${id}`);
+    if (json.state !== "running") return json;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+};
+
+test("页面和接口都不泄露密钥", async () => {
+  const { json, text } = await call("api/state");
+  assert.deepEqual(json.providers.map((p) => [p.id, p.relay]), [["relay", true], ["official", false]]);
+  assert.ok(!text.includes("sk-"));
+});
+
+test("拒绝没有令牌、外部来源和伪造的 Host", async () => {
+  assert.equal((await call("api/state", { headers: { authorization: "" } })).status, 401);
+  assert.equal((await call("api/state", { headers: { origin: "https://evil.test" } })).status, 403);
+  assert.equal((await call("api/state", { headers: { origin: "null" } })).headers.get("access-control-allow-origin"), "null");
+  const page = await call("?uiOrigin=https://ok.test/%3Bscript-src%20*");
+  assert.ok(page.headers.get("content-security-policy").includes("https://ok.test;"));
+  assert.equal(page.headers.get("access-control-allow-origin"), null);
+  const status = await new Promise((resolve) => request({ port: service.port, host: "127.0.0.1", path: "/", headers: { host: "evil.test" } }, (r) => resolve(r.statusCode)).end());
+  assert.equal(status, 421);
+});
+
+test("完整流程：检测、保存、导出、设基准、删除", async () => {
+  const started = await call("api/jobs", { method: "POST", body: { target: { provider: "relay", model: "claude-opus-5-6", via: "direct" }, checks: ["injection", "fingerprint", "cache", "ability"] } });
+  assert.equal(started.status, 200, started.text);
+  const job = await finish(started.json.id);
+  assert.equal(job.target.api, "anthropic");
+  assert.deepEqual(job.checks.map((c) => c.result.level), ["ok", "ok", "ok", "ok"]);
+  assert.equal(job.level, "ok");
+  assert.equal(job.requests, 7 + 16 + 7 + 5);
+  const trace = job.checks.flatMap((c) => c.trace);
+  assert.equal(trace.length, 35, "每次请求都有一条记录");
+  assert.deepEqual(job.checks.map((c) => c.total), job.checks.map((c) => c.trace.length));
+  assert.ok(trace.every((t) => t.label && t.level && t.note && t.ms >= 0), JSON.stringify(trace.filter((t) => !t.level || !t.note)));
+  const planned = (await call("api/state")).json.checks.flatMap((c) => c.labels);
+  assert.deepEqual(trace.map((t) => t.label), planned, "记录和预告的顺序一致");
+  assert.deepEqual((await call("api/jobs")).json[0].checks.map((c) => c.bars.length), [7, 16, 7, 5]);
+  const { path } = (await call(`api/jobs/${job.id}/export`, { method: "POST" })).json;
+  assert.match(readFileSync(path, "utf8"), /# 中转站检测报告：正常/);
+  const saved = (await call(`api/jobs/${job.id}/baseline`, { method: "POST" })).json["claude-opus-5-6@direct"];
+  assert.deepEqual([saved.total, saved.output.length, saved.thought.length], [7, 7, 7]);
+  const files = readdirSync(join(dir, "data"), { recursive: true }).map((f) => join(dir, "data", f)).filter((f) => statSync(f).isFile());
+  for (const file of files) {
+    assert.ok(!readFileSync(file, "utf8").includes(mock.key), file);
+    assert.equal(statSync(file).mode & 0o077, 0, file);
+  }
+  await call(`api/jobs/${job.id}`, { method: "DELETE" });
+  assert.equal((await call(`api/jobs/${job.id}`)).status, 404);
+});
+
+test("同一家中转站测两次，签名重复会被发现", async () => {
+  const again = async () => finish((await call("api/jobs", { method: "POST", body: { target: { provider: "relay", model: "claude-opus-5-6", via: "direct" }, checks: ["fingerprint"] } })).json.id);
+  mock.flags.signing = "rotate";
+  try {
+    assert.equal((await again()).checks[0].result.level, "ok");
+    assert.match((await again()).checks[0].result.summary, /在以前的检测里出现过/);
+  } finally {
+    delete mock.flags.signing;
+  }
+});
+
+test("中转站限制同时请求数时，改成一个一个发", async () => {
+  const slow = await startMock({ parallel: 1 }, { delay: 40 });
+  try {
+    const target = { manual: { baseUrl: slow.url, key: slow.key, api: "anthropic" }, model: "claude-opus-5-6", via: "direct" };
+    const job = await finish((await call("api/jobs", { method: "POST", body: { target, checks: ["fingerprint", "ability"] } })).json.id);
+    assert.deepEqual(job.checks.map((c) => [c.result.level, c.trace.length]), [["ok", 16], ["ok", 7]], JSON.stringify(job.checks.map((c) => c.result.summary)));
+  } finally {
+    await slow.close();
+  }
+});
+
+test("不是 Claude 时只采集数字样本，预告的次数也跟着少", async () => {
+  const started = (await call("api/jobs", { method: "POST", body: { target: { provider: "relay", model: "gpt-6", via: "direct" }, checks: ["fingerprint"] } })).json;
+  assert.equal(started.checks[0].total, 3);
+  assert.equal((await finish(started.id)).checks[0].trace.length, 3);
+  assert.equal((await call("api/state")).json.checks.find((c) => c.id === "fingerprint").basic, 3);
+});
+
+test("临时填写：密钥错误时停止后面的检测", async () => {
+  const body = { target: { model: "m", manual: { baseUrl: mock.url, key: "sk-bad", api: "chat" } }, checks: ["injection", "cache"] };
+  const job = await finish((await call("api/jobs", { method: "POST", body })).json.id);
+  assert.deepEqual(job.checks.map((c) => c.state), ["failed", "skipped"]);
+  assert.equal(job.level, "unknown");
+  assert.ok(!JSON.stringify(job).includes("sk-bad"));
+});
+
+test("路径穿越和无效输入", async () => {
+  assert.equal((await call("api/jobs/..%2F..%2Fproviders")).status, 404);
+  assert.equal((await call("api/jobs", { method: "POST", body: { target: { provider: "nope", model: "m" }, checks: ["cache"] } })).status, 400);
+  assert.equal((await call("api/jobs", { method: "POST", body: { target: {}, checks: ["constructor"] } })).status, 400);
+});
+
+test("今日用量：额度、费用、token、缓存命中", async () => {
+  const { json } = await call("api/usage");
+  const relay = json.rows[0];
+  assert.deepEqual([relay.id, relay.balance, relay.tokens, relay.cost, relay.hitRate], ["relay", "$12.50", 5500, 0.25, 0.8]);
+  assert.deepEqual(json.rows.find((r) => r.id === "sub").limits[0].windows, [{ name: "5 hours", used: 38.2, resetsAt: null }]);
+  assert.equal(json.rows.find((r) => r.id === "official").balanceError, "HTTP 500");
+  assert.equal(json.rows.find((r) => r.id === "official").hitRate, null);
+  assert.deepEqual([json.totals.tokens, json.totals.input], [5500, 5000]);
+  assert.deepEqual([json.hours[0].label, json.hours[0].tokens, json.hours[0].cacheRead], ["08", 5500, 4000]);
+  assert.deepEqual((await call("api/models")).json, { relay: ["claude-opus-5-6", "vendor/x"] });
+});
+
+test("号池页面：保存前先读一遍，读不懂的不保存", async () => {
+  const save = (body) => call("api/pools", { method: "POST", body });
+  assert.equal((await save({ provider: "relay", url: "ftp://x" })).status, 400);
+  assert.equal((await save({ provider: "nope", url: mock.url })).status, 400);
+  assert.match((await save({ provider: "relay", url: mock.url })).json.error, /没有提供能读的额度数据/);
+  mock.flags.site = { "GET /api/upstream-status": poolPanel([[20, 30], [40, 50]]) };
+  assert.deepEqual((await save({ provider: "relay", url: mock.url })).json, { relay: mock.url });
+  const { json } = await call("api/usage?refresh=1");
+  assert.deepEqual(json.rows[0].pool.windows.map((w) => w.used), [30, 40]);
+  assert.deepEqual((await save({ provider: "relay", url: "" })).json, {});
+  assert.deepEqual((await call("api/state")).json.pools, {});
+});
+
+test("菜单栏：保存来源并登记卡片", async () => {
+  assert.equal((await call("api/menubar", { method: "POST", body: { source: "relay" } })).status, 200);
+  assert.deepEqual([saved[0].path.id, saved[0].body.type], ["relay-usage", "api"]);
+  assert.equal((await call("api/state")).json.menuBar.source, "relay");
+  assert.equal((await call("api/menubar", { method: "POST", body: {} })).status, 400);
+});
+
+test("菜单栏：卡片文字按行拆开，每行不超过 10 个字", async () => {
+  const { json } = await call("api/usage");
+  assert.equal(toCard(json, "").balance, "$12.50 · ≈$0.250 · Σ5.5K · 缓存80%", "这家没有账单接口，费用是估的");
+  assert.equal(toCard(json, "").plan, "测试中转");
+  assert.equal(toCard(json, "total").balance, "≈$0.250 · Σ5.5K · 缓存80%");
+  assert.equal(toCard(json, "sub").balance, "余62% · $0.00 · Σ0 · 缓存—");
+  assert.equal(toCard(json, "已删除的供应商").plan, "测试中转");
+  json.rows[0].brief = "额度: $1234567.89 · x";
+  for (const part of toCard(json, "relay").balance.split(" · ")) assert.ok(part.length <= 10, part);
+  assert.equal(toCard(json, "relay").balance.split(" · ").length, 4);
+});

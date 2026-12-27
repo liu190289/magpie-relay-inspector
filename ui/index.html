@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="{{TOKEN}}">
+<title>中转站检测</title>
+<link rel="stylesheet" href="style.css">
+<script src="parts.js" defer></script>
+<script src="stage.js" defer></script>
+<script src="report.js" defer></script>
+<script src="usage.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="page">
+  <h1 class="sr">中转站检测</h1>
+  <nav class="seg" role="tablist" aria-label="页面">
+    <span class="thumb" aria-hidden="true"></span>
+    <button role="tab" id="tab-check" aria-controls="main" aria-selected="true">检测</button>
+    <button role="tab" id="tab-usage" aria-controls="main" aria-selected="false">今日用量</button>
+    <button role="tab" id="tab-history" aria-controls="main" aria-selected="false">记录</button>
+  </nav>
+
+  <div class="deck">
+    <form id="bar" class="bar" novalidate>
+      <div class="row">
+        <div class="fields" id="fields">
+          <div class="field" id="relay"></div>
+          <div class="field" id="model"></div>
+          <div class="field" id="via"></div>
+          <div class="field" id="checks"></div>
+        </div>
+        <button id="go" class="go"></button>
+      </div>
+      <div class="extra" id="extra"><div>
+        <label class="field">地址<input id="baseUrl" type="url" placeholder="https://api.example.com" autocomplete="off" spellcheck="false"></label>
+        <label class="field">密钥<input id="key" type="password" placeholder="只留在内存里，不会保存" autocomplete="off"></label>
+      </div></div>
+    </form>
+
+    <div id="menubar" class="bar" hidden>
+      <div class="row">
+        <div class="fields">
+          <div class="field" id="source"></div>
+          <div class="field"><div class="trigger still"><span class="label">菜单栏上的样子</span><span class="cell" id="preview"></span></div></div>
+        </div>
+        <button id="pin" class="go" type="button" data-again></button>
+      </div>
+    </div>
+
+    <div id="finder" class="bar" hidden>
+      <div class="row"><div class="fields"><label class="field"><span class="trigger still"><span class="label">查找</span><input id="find" class="value" type="search" placeholder="中转站或模型的名字" autocomplete="off" spellcheck="false"></span></label></div></div>
+    </div>
+  </div>
+
+  <p id="error" role="alert" hidden></p>
+
+  <main id="main" role="tabpanel" aria-labelledby="tab-check">
+    <div class="headline">
+      <h2 id="title" aria-live="polite"></h2>
+      <div id="aside"></div>
+      <p id="caption"></p>
+    </div>
+    <div class="plot" id="plot">
+      <div class="inner">
+        <p class="legend" id="legend"></p>
+        <canvas tabindex="0" role="img"></canvas>
+        <div class="tip" role="status"><b></b><span></span></div>
+      </div>
+    </div>
+    <div class="columns" id="columns"></div>
+    <div id="details">
+      <div id="check-details"></div>
+      <div id="usage-details" hidden>
+        <section class="section" id="quotas">
+          <header><div><h3>剩余额度</h3></div></header>
+          <div class="body">
+            <div class="rows quota" id="quota-list"></div>
+            <div id="pool-ask">
+              <p class="hint">有些中转站有公开的号池页面。填上地址，号池的剩余额度和重置时间就会显示在这里，也会出现在菜单栏展开后的卡片里。</p>
+              <button type="button" class="quiet" id="pool-open">添加号池页面</button>
+              <form class="bar" id="pool-form" novalidate hidden>
+                <div class="row">
+                  <div class="fields">
+                    <div class="field" id="pool-relay"></div>
+                    <label class="field"><span class="trigger still"><span class="label">号池页面的地址</span><input id="pool-url" class="value" type="url" placeholder="https://" autocomplete="off" spellcheck="false"></span></label>
+                  </div>
+                  <button class="go" id="pool-save">读取</button>
+                </div>
+              </form>
+              <p class="wrong" id="pool-error" role="alert" hidden></p>
+            </div>
+          </div>
+        </section>
+        <div class="providers" id="providers"></div>
+      </div>
+      <div id="history-details" hidden></div>
+    </div>
+  </main>
+</div>
+</body>
+</html>
