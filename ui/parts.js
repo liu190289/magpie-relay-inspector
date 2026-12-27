@@ -7,6 +7,29 @@ const OUT = "cubic-bezier(.22, 1, .36, 1)";
 const LEVELS = { ok: "正常", unknown: "无法判断", suspicious: "可疑", abnormal: "异常" };
 
 const token = document.querySelector('meta[name="token"]').content;
+let reloading = false;
+/** 插件重载或后台重启后会换发新 Token，收到 401 时自动刷新页面（8 秒冷却防死循环）。 */
+function reloadOnExpiry() {
+  if (reloading) return true;
+  const now = Date.now();
+  try {
+    const last = Number(sessionStorage.getItem("relay-inspector-reloaded") || 0);
+    if (now - last < 8000) return false;
+    sessionStorage.setItem("relay-inspector-reloaded", String(now));
+    reloading = true;
+    location.reload();
+    return true;
+  } catch {
+    const url = new URL(location.href);
+    const last = Number(url.searchParams.get("_r") || 0);
+    if (now - last < 8000) return false;
+    reloading = true;
+    url.searchParams.set("_r", String(now));
+    location.replace(url.href);
+    return true;
+  }
+}
+
 async function api(path, { method = "GET", body } = {}) {
   let response;
   try {
@@ -14,6 +37,7 @@ async function api(path, { method = "GET", body } = {}) {
   } catch {
     throw new Error("连不上本地服务，请确认 Magpie 正在运行");
   }
+  if (response.status === 401 && reloadOnExpiry()) return new Promise(() => {});
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `本地服务返回 HTTP ${response.status}`);
   return data;

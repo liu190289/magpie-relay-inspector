@@ -1,6 +1,6 @@
 {
   "name": "magpie-relay-inspector",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Check AI API relays in magpie: hidden prompt injection, whether Claude is genuine, reduced thinking and cache reads, plus what each relay really charged today, remaining quota and reset times in the menu bar.",
   "type": "module",
   "main": "./index.mjs",
@@ -11,6 +11,7 @@
     "ui",
     "vendor",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {

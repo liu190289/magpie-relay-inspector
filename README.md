@@ -197,6 +197,10 @@ npm run demo
 
 测试和演示都使用模拟中转站，不调用真实模型。
 
+## 更新日志
+
+完整版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 许可证
 
 本项目使用 [MIT 许可证](LICENSE)。`vendor/lmfpd-sdk` 的版权归原作者所有。

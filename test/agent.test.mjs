@@ -33,8 +33,8 @@ async function withAgent(mode, fn, key) {
 }
 
 test("Claude Code agent", options, async (t) => {
-  await Promise.all([
-    t.test("老实的中转站：注入和缓存正常，且确实由 Claude Code 发出", () => withAgent({ clientOnly: true }, async (ctx) => {
+  const cases = [
+    ["老实的中转站：注入和缓存正常，且确实由 Claude Code 发出", () => withAgent({ clientOnly: true }, async (ctx) => {
       const [a, b] = await Promise.all([injection.run({ ...ctx, step }), cache.run({ ...ctx, step, waitMs: 0 })]);
       assert.equal(a.level, "ok", JSON.stringify(a.findings, null, 1));
       assert.equal(a.findings.at(-1).level, "unknown", "只允许 Claude Code 时，直连那一项跳过");
@@ -44,39 +44,44 @@ test("Claude Code agent", options, async (t) => {
         assert.equal(call.headers.authorization, `Bearer ${ctx.mock.key}`);
         assert.deepEqual(call.body.tools ?? [], []);
       }
-    })),
-    t.test("作弊的中转站：注入被发现", () => withAgent("cheat", async (ctx) => {
+    })],
+    ["作弊的中转站：注入被发现", () => withAgent("cheat", async (ctx) => {
       const result = await injection.run({ ...ctx, step });
       assert.equal(result.level, "abnormal");
       assert.ok(result.viz.hidden > 4000);
-    })),
-    t.test("中转站塞工具调用：只请求一次就停下", () => withAgent({ rogue: true }, async (ctx) => {
+    })],
+    ["中转站塞工具调用：只请求一次就停下", () => withAgent({ rogue: true }, async (ctx) => {
       await assert.rejects(ctx.client.send({ messages: [{ role: "user", content: "hi" }] }), (e) => e.rogueTool?.name === "Bash");
       assert.equal(ctx.mock.calls.length, 1);
-    })),
-    t.test("智商：高强度答题，思考量和官方一致", () => withAgent({}, async (ctx) => {
+    })],
+    ["智商：高强度答题，思考量和官方一致", () => withAgent({}, async (ctx) => {
       const { level, stats, viz } = await ability.run({ ...ctx, step });
       assert.deepEqual([level, stats.passed, viz.by], ["ok", 7, "thought"]);
       assert.ok(ctx.mock.calls.every((c) => c.body.output_config.effort === "high" && c.body.max_tokens === 32_000));
-    })),
-    t.test("签名：接着上一轮问，原样带回、改一个字符、换型号都照原计划发出", () => withAgent({ clientOnly: true }, async (ctx) => {
+    })],
+    ["签名：接着上一轮问，原样带回、改一个字符、换型号都照原计划发出", () => withAgent({ clientOnly: true }, async (ctx) => {
       const result = await genuine.run({ ...ctx, step, loadBank });
       assert.deepEqual([result.level, result.stats.verified], ["ok", 3], JSON.stringify(result.findings, null, 1));
       assert.deepEqual(result.findings.map((f) => f.level), ["ok", "ok", "unknown", "ok"], "只许 Claude Code 时，直连那一项跳过");
       assert.equal(ctx.mock.calls.filter((c) => c.body.model === "claude-sonnet-5-6").length, 2);
-    })),
-    t.test("签名：乱编的、冒充的都看得出来", () => Promise.all([[{ signing: "loose" }, "abnormal"], [{ signing: "repeat" }, "abnormal"], [{ strip: true }, "suspicious"], [{ served: { "claude-opus-5-6": "claude-sonnet-5-5" } }, "abnormal"]].map(([flags, expected]) => withAgent(flags, async (ctx) => {
+    })],
+    ["签名：乱编的、冒充的都看得出来", () => Promise.all([[{ signing: "loose" }, "abnormal"], [{ signing: "repeat" }, "abnormal"], [{ strip: true }, "suspicious"], [{ served: { "claude-opus-5-6": "claude-sonnet-5-5" } }, "abnormal"]].map(([flags, expected]) => withAgent(flags, async (ctx) => {
       const { level, summary } = await genuine.run({ ...ctx, step, loadBank });
       assert.equal(level, expected, `${JSON.stringify(flags)} ${summary}`);
-    })))),
-    t.test("只认 x-api-key 的中转站：几个请求同时发也能换过来", () => withAgent({ apiKeyOnly: true }, async (ctx) => {
+    })))],
+    ["只认 x-api-key 的中转站：几个请求同时发也能换过来", () => withAgent({ apiKeyOnly: true }, async (ctx) => {
       const { level, stats } = await genuine.run({ ...ctx, step, loadBank });
       assert.deepEqual([level, stats.verified], ["ok", 3]);
-    })),
-    t.test("密钥错误：给出 401，不泄露密钥", () => withAgent("honest", async (ctx) => {
+    })],
+    ["密钥错误：给出 401，不泄露密钥", () => withAgent("honest", async (ctx) => {
       await assert.rejects(ctx.client.send({ messages: [{ role: "user", content: "hi" }] }), (e) => e.status === 401 && !e.message.includes("sk-bad-key"));
-    }, "sk-bad-key")),
-  ]);
+    }, "sk-bad-key")],
+  ];
+  // Windows 同时拉起数十个 claude.exe 容易触发系统资源争抢，分批跑更稳。
+  const batch = process.platform === "win32" ? 2 : cases.length;
+  for (let i = 0; i < cases.length; i += batch) {
+    await Promise.all(cases.slice(i, i + batch).map(([name, fn]) => t.test(name, fn)));
+  }
 });
 
 test("Claude Code 没有留下会话时只是报错，不会连累整个插件", async () => {
