@@ -180,12 +180,13 @@ function soften(nodes) {
 
 /**
  * 下拉选择：按钮或输入框加一个列表，鼠标、方向键、回车和 Esc 都能用。
- * 选项是 { value, title, note, group, off }。typed 可以直接输入；multiple 可以多选。
+ * 选项是 { value, title, note, group, off }。multiple 可以多选。
+ * typed 平时也是点选，选了带 write 的那一项才能自己输入；write 是输入时的提示。
  */
 function createPicker(host, { label, onPick, typed = false, multiple = false, placeholder = "" }) {
   const uid = host.id;
-  const face = typed ? el("input", { className: "value", type: "text", role: "combobox", autocomplete: "off", spellcheck: false, placeholder }) : el("span", { className: "value" });
-  const trigger = el(typed ? "label" : "button", { className: "trigger", ...(typed ? {} : { type: "button" }) }, el("span", { className: "label", id: `${uid}-label` }, label), face, chevron());
+  const face = typed ? el("input", { className: "value", type: "text", role: "combobox", autocomplete: "off", spellcheck: false, placeholder, readOnly: true, "aria-labelledby": `${uid}-label` }) : el("span", { className: "value" });
+  const trigger = el(typed ? "div" : "button", { className: "trigger", ...(typed ? {} : { type: "button" }) }, el("span", { className: "label", id: `${uid}-label` }, label), face, chevron());
   const control = typed ? face : trigger;
   const glow = el("span", { className: "glow" });
   const list = el("div", { role: "listbox", id: `${uid}-list`, "aria-labelledby": `${uid}-label`, "aria-multiselectable": multiple ? "true" : null });
@@ -201,17 +202,23 @@ function createPicker(host, { label, onPick, typed = false, multiple = false, pl
   let active = -1;
   let open = false;
   let filter = "";
+  let writing = false;
 
   const isChosen = (item) => (multiple ? chosen.has(item.value) : item.value === chosen);
   const paintFace = (text) => {
     if (typed) face.value = text;
     else swap(face, text);
   };
+  const faceOf = (value) => {
+    const item = items.find((entry) => entry.value === value);
+    return item?.face ?? item?.title ?? value ?? "";
+  };
 
   function render() {
     const wanted = filter.trim().toLowerCase();
     shown = wanted ? items.filter((item) => `${item.title} ${item.note || ""}`.toLowerCase().includes(wanted)) : [...items];
-    if (typed && wanted && !items.some((item) => item.value.toLowerCase() === wanted)) shown.push({ value: filter.trim(), title: `使用“${filter.trim()}”` });
+    if (writing) shown = wanted ? shown.filter((item) => !item.write) : [];
+    if (writing && wanted && !items.some((item) => item.value.toLowerCase() === wanted)) shown.unshift({ value: filter.trim(), title: `使用“${filter.trim()}”` });
     let group;
     list.replaceChildren(...shown.flatMap((item, i) => {
       const heading = item.group && item.group !== group ? [el("p", { className: "group" }, (group = item.group))] : [];
@@ -238,9 +245,13 @@ function createPicker(host, { label, onPick, typed = false, multiple = false, pl
     host.toggleAttribute("data-open", open);
     control.setAttribute("aria-expanded", String(open));
     if (!open) {
-      if (typed && filter.trim()) commit(filter.trim());
+      const text = filter.trim();
       filter = "";
-      return;
+      if (!writing) return;
+      writing = false;
+      face.readOnly = true;
+      face.placeholder = placeholder;
+      return text ? commit(text) : paintFace(faceOf(chosen));
     }
     control.focus();
     render();
@@ -252,13 +263,24 @@ function createPicker(host, { label, onPick, typed = false, multiple = false, pl
 
   function commit(value) {
     chosen = value;
-    paintFace(items.find((item) => item.value === value)?.face ?? items.find((item) => item.value === value)?.title ?? value);
+    paintFace(faceOf(value));
     onPick(value);
+  }
+
+  function write(hint) {
+    writing = true;
+    face.readOnly = false;
+    face.placeholder = hint;
+    face.value = filter = "";
+    face.focus();
+    render();
+    point(-1);
   }
 
   function pick(i) {
     const item = shown[i];
     if (!item || item.off) return;
+    if (item.write) return write(item.write);
     if (multiple) {
       if (chosen.has(item.value)) chosen.delete(item.value);
       else chosen.add(item.value);
@@ -270,16 +292,9 @@ function createPicker(host, { label, onPick, typed = false, multiple = false, pl
     toggle(false);
   }
 
-  trigger.addEventListener("click", () => {
-    if (!typed) toggle(!open);
-    else if (!open) toggle(true);
-  });
+  trigger.addEventListener("click", () => writing || toggle(!open));
   list.addEventListener("mousedown", (event) => event.preventDefault()); // 点列表时焦点留在控件上
   if (typed) {
-    face.addEventListener("focus", () => {
-      face.select();
-      toggle(true);
-    });
     face.addEventListener("input", () => {
       filter = face.value;
       if (!open) toggle(true);
@@ -298,10 +313,12 @@ function createPicker(host, { label, onPick, typed = false, multiple = false, pl
       }
     } else if (event.key === "Escape" && open) {
       event.stopPropagation();
-      if (typed) paintFace(chosen);
       filter = "";
       toggle(false);
-    } else if (open && (event.key === "Enter" || (event.key === " " && !typed))) {
+    } else if (typed && !open && ["Enter", " "].includes(event.key)) {
+      event.preventDefault();
+      toggle(true);
+    } else if (open && (event.key === "Enter" || (event.key === " " && !writing))) {
       event.preventDefault();
       if (active >= 0) pick(active);
       else toggle(false);
@@ -317,15 +334,11 @@ function createPicker(host, { label, onPick, typed = false, multiple = false, pl
     set(next, value, text) {
       items = next;
       chosen = value;
-      if (text !== undefined) paintFace(text);
-      else {
-        const item = items.find((entry) => entry.value === value);
-        paintFace(item?.face ?? item?.title ?? value ?? "");
-      }
+      if (!writing) paintFace(text ?? faceOf(value));
       if (open) render();
     },
     say: paintFace,
-    focus: () => control.focus(),
+    open: () => toggle(true),
   };
 }
 

@@ -21,6 +21,7 @@ let job = null; // 正在看的那次检测
 let picks = new Set();
 let slots = []; // 每根线对应哪项检测的第几次请求
 let polling = 0;
+let guessed = true; // 模型是自动填的，不是用户选的
 let asked = 0;
 const started = new Map(); // 每个进行中的请求是从什么时候开始等的
 
@@ -59,7 +60,7 @@ if (parent !== window) {
 
 /* 选择栏 */
 const relay = createPicker($("relay"), { label: "中转站", onPick: () => (fillModels(), latest()) });
-const model = createPicker($("model"), { label: "模型", typed: true, placeholder: "输入模型名", onPick: () => (fillVia(), latest()) });
+const model = createPicker($("model"), { label: "模型", typed: true, placeholder: "选一个模型", onPick: () => ((guessed = false), fillVia(), latest()) });
 const via = createPicker($("via"), { label: "调用方式", onPick: () => (fillChecks(), render()) });
 const checks = createPicker($("checks"), { label: "检测项目", multiple: true, onPick: () => (sayChecks(), render()) });
 
@@ -93,8 +94,16 @@ function fillModels(value) {
   const manual = !provider;
   $("extra").toggleAttribute("data-on", manual);
   $("extra").firstElementChild.inert = !manual;
-  const names = provider ? [...new Set([...provider.models, ...(models[provider.id] || [])])] : [];
-  model.set(names.map((name) => ({ value: name, title: name })), value ?? names[0] ?? "");
+  const own = provider ? [...new Set([...provider.models, ...(models[provider.id] || [])])] : [];
+  // 还不知道中转站有哪些模型时，列出自带官方数据的 Claude 型号。
+  const names = own.length || (provider && !provider.relay) ? own : state.official;
+  const claude = names.filter((name) => CLAUDE.test(name));
+  guessed = value === undefined;
+  model.set([
+    ...claude.map((name) => ({ value: name, title: name, group: "Claude" })),
+    ...names.filter((name) => !CLAUDE.test(name)).map((name) => ({ value: name, title: name, group: "其他模型，不能验官方签名" })),
+    { value: "\nwrite", title: "自己填模型名", note: "中转站用的名字和这里不一样时", group: "没有列出来的", write: "输入模型名" },
+  ], value ?? claude.find((name) => name === "claude-opus-5-6") ?? claude[0] ?? names[0] ?? "");
   fillVia();
 }
 
@@ -165,8 +174,8 @@ async function open(id) {
 const start = guard(async () => {
   if (job?.state === "running") return void (await api(`jobs/${job.id}/cancel`, { method: "POST" }));
   if (!model.value) {
-    model.focus();
-    throw new Error("请先填写模型名");
+    model.open();
+    throw new Error("请先选一个模型");
   }
   const [way, interfaceName] = via.value.split(":");
   const [provider, keyId] = relay.value.split("\n");
@@ -552,8 +561,11 @@ guard(async () => {
   if (query.get("provider")) await fromMenu(first);
   else await choose(first, recent?.target.model);
   models = await api("models").catch(() => ({})); // 网关没开也不影响检测
-  if (!model.value || providerNow()) fillModels(model.value || undefined);
-  if (!job && providerNow()) await latest();
+  if (providerNow() && job?.state !== "running") {
+    const old = model.value;
+    fillModels(guessed ? undefined : old);
+    if (!job || model.value !== old) await latest();
+  }
   // 另外两页先在后台画好。网关没开时用量取不到，等用户点过去再报错。
   renderRecords();
   await loadUsage().catch(() => {});
