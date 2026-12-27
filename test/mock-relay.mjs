@@ -6,6 +6,7 @@ import { OFFICIAL, QUESTIONS } from "../lib/probes/official.mjs";
 
 const KEY = "sk-mock-relay-key";
 const plain = (content) => (typeof content === "string" ? content : (content || []).map((b) => b.text ?? "").join("\n"));
+const stripReminder = (text) => text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>\s*/g, "").trim();
 const tokens = (text) => text.split(/\s+/).filter(Boolean).length;
 const CLAUDES = Object.keys(OFFICIAL);
 /** 官方文档里的表：谁写的思考，哪些型号读得了。没列出的老型号，谁都读得了。 */
@@ -185,17 +186,19 @@ export async function startMock(mode = "honest", { delay = 0 } = {}) {
     if (flags.streamOnly && !body.stream) return reply(400, { error: { message: "Stream must be set to true" } });
     const anthropic = req.url.split("?")[0].endsWith("/v1/messages");
     const messages = body.messages ?? body.input;
-    const system = anthropic ? [body.system].flat().map((b) => b?.text ?? b ?? "").join("") : body.instructions ?? plain(messages.find((m) => m.role === "system")?.content);
-    const user = plain(messages.findLast((m) => m.role === "user").content);
+    const sysBlocks = anthropic ? [body.system].flat().map((b) => b?.text ?? b ?? "") : [];
+    const system = anthropic ? sysBlocks.join("") : body.instructions ?? plain(messages.find((m) => m.role === "system")?.content);
+    const user = stripReminder(plain(messages.findLast((m) => m.role === "user").content));
     const wait = typeof options.delay === "function" ? options.delay(system, user) : options.delay;
     if (wait) await new Promise((r) => setTimeout(r, wait));
     const back = anthropic ? upstream.check(body).error ? upstream.check(body) : upstream.readBack(messages, body.model) : { read: 0 };
     if (back.error) return reply(back.error.status, { type: "error", error: { type: "invalid_request_error", message: back.error.message } });
     const out = think(system, user, body.tools?.length ? body.tools : null);
     const input = 8 + tokens(system) + messages.filter((m) => m.role !== "system").reduce((sum, m) => sum + tokens(plain(m.content)), 0) + back.read + (flags.inject ? 4200 : 0);
+    const cacheKey = anthropic ? sysBlocks.filter((t) => !/^x-anthropic-billing-header:/i.test(t)).join("\n") : system;
     const cacheable = tokens(system) > 1000 && !flags.noCache;
-    const hit = cacheable && (seen.has(system) || flags.fakeCache);
-    if (cacheable) seen.add(system);
+    const hit = cacheable && (seen.has(cacheKey) || flags.fakeCache);
+    if (cacheable) seen.add(cacheKey);
     const cached = hit ? tokens(system) : 0;
     const model = body.model;
     if (anthropic) {

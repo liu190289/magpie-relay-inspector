@@ -122,6 +122,7 @@ input.value::placeholder, .extra input::placeholder { color: var(--muted); opaci
 .quiet:hover:enabled { background: color-mix(in srgb, var(--fg) 4%, var(--card)); }
 .quiet:active:enabled { scale: .97; }
 .quiet:disabled { color: var(--muted); }
+.quiet[data-active] { background: color-mix(in srgb, var(--accent) 13%, var(--card)); color: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--line)); font-weight: 600; }
 
 /* 数字滚动 */
 .number { display: inline-flex; vertical-align: baseline; font-variant-numeric: tabular-nums; }
@@ -256,11 +257,24 @@ td { border-top: 1px solid var(--line); min-width: 5em; }
 .providers > div > span:nth-child(n + 3) { text-align: right; }
 .providers :is(b, small) { display: block; }
 .providers small { line-height: 1.5; }
+.cur-btn { margin-left: 8px; padding: 0 6px; height: 18px; border-radius: 5px; background: var(--wash); color: var(--fg-2); font-size: 11px; line-height: 18px; vertical-align: middle; cursor: pointer; transition: background .15s, color .15s; }
+.cur-btn:hover { background: color-mix(in srgb, var(--accent) 15%, var(--bg)); color: var(--accent); }
 .heads { font-size: 13px; color: var(--muted); }
 .hit { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
 .hit .track { flex: 1; max-width: 84px; height: 6px; }
 .runs { position: relative; margin-inline: -12px; }
-.run { position: relative; display: grid; grid-template-columns: 102px minmax(0, 1.6fr) minmax(0, .8fr) minmax(0, 1fr) 84px 26px; gap: 22px; align-items: center; padding: 14px 12px; }
+.run { position: relative; display: grid; grid-template-columns: 44px 102px minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, .9fr) 84px 26px; gap: 18px; align-items: center; padding: 14px 12px; }
+.run[data-picked] { background: color-mix(in srgb, var(--accent) 6%, transparent); border-radius: 9px; }
+.pick { position: relative; z-index: 1; height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--muted); background: var(--wash); transition: background .15s, color .15s; cursor: pointer; }
+.pick:hover { color: var(--fg); }
+.pick[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+.pick-empty { display: block; width: 44px; }
+.how small { display: block; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.compare-panel { margin-bottom: 18px; }
+.cmp-table th small { display: block; font-weight: 400; color: var(--muted); }
+.cmp-k { color: var(--muted); white-space: nowrap; }
+.cmp-cell { display: grid; gap: 2px; }
+.cmp-cell small { font-variant-numeric: tabular-nums; }
 .run:nth-child(n + 20) { content-visibility: auto; contain-intrinsic-size: auto 42px; } /* 第一屏总是画好，后面的滚到再画 */
 .run::before { content: ""; position: absolute; inset: 0 12px auto; height: 1px; background: var(--line); }
 .open { position: absolute; inset: 0; border-radius: 9px; }
@@ -306,7 +320,7 @@ td { border-top: 1px solid var(--line); min-width: 5em; }
   .section header > div { position: static; }
   .prints { gap: 10px 14px; }
   .how, .when { display: none; }
-  .run { grid-template-columns: 102px minmax(0, 1fr) 84px 26px; gap: 14px; }
+  .run { grid-template-columns: 44px 102px minmax(0, 1fr) 84px 26px; gap: 12px; }
   .providers > div { grid-template-columns: minmax(0, 1.3fr) .9fr 1.2fr .8fr; gap: 12px; }
   .providers > div > :nth-child(5), .providers > div > :nth-child(6) { display: none; }
 }
@@ -318,7 +332,7 @@ td { border-top: 1px solid var(--line); min-width: 5em; }
   .menu { max-width: calc(100vw - 48px); }
   #menubar .fields { grid-template-columns: 1fr; }
   #menubar .field + .field::before { display: none; }
-  .run { grid-template-columns: minmax(0, 1fr) auto 26px; }
+  .run { grid-template-columns: 44px minmax(0, 1fr) auto 26px; }
   .mini { display: none; }
   .providers > div { grid-template-columns: minmax(0, 1.2fr) .9fr 1.1fr; }
   .providers > div > :nth-child(4) { display: none; }

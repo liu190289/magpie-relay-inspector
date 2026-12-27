@@ -64,7 +64,13 @@ const costNumber = el("span", { className: "number" });
 function usageTitle({ totals, rows }) {
   if (!totals.calls && !totals.cost) return ["今天还没有请求"];
   if (!rows.some((r) => (r.calls || r.cost) && !r.login)) return [`今天用了 ${short(totals.tokens)} token`];
-  roll(costNumber, money(totals.cost));
+  const entries = Object.entries(totals.byCurrency || {}).filter(([, v]) => v > 0);
+  if (entries.length > 1) {
+    const joined = entries.map(([c, v]) => money(v, c)).join(" + ");
+    roll(costNumber, joined);
+    return [`今天${totals.guessed ? "大约" : totals.partial ? "至少" : ""}花了 `, costNumber];
+  }
+  roll(costNumber, money(totals.cost, totals.currency));
   return [`今天${totals.guessed ? "大约" : totals.partial ? "至少" : ""}花了 `, costNumber];
 }
 
@@ -95,7 +101,16 @@ function costCell(r) {
     if (r.basis === "rate") return "按你设的倍率";
     return r.login ? "折算，不收费" : r.relay ? "按公开价估算" : "公开价";
   };
-  return el("span", { title: r.billError ? `账单没有读到：${r.billError}` : null }, `${rough ? "≈" : r.partial ? "至少 " : ""}${money(r.cost)}`, (r.calls > 0 || r.cost > 0) && el("small", {}, about()));
+  return el("span", { title: r.billError ? `账单没有读到：${r.billError}` : null }, `${rough ? "≈" : r.partial ? "至少 " : ""}${money(r.cost, r.currency)}`, (r.calls > 0 || r.cost > 0) && el("small", {}, about()));
+}
+
+const NEXT_CURRENCY = { "": "CNY", CNY: "USD", USD: "" };
+const CURRENCY_LABEL = { "": "自动", CNY: "¥", USD: "$" };
+async function cycleCurrency(providerId) {
+  const cur = (state.currencies || {})[providerId] || "";
+  const next = NEXT_CURRENCY[cur] ?? "";
+  state.currencies = await api("currencies", { method: "POST", body: { provider: providerId, currency: next } });
+  await loadUsage();
 }
 
 function renderUsage(stagger) {
@@ -166,13 +181,20 @@ function renderUsageDetails() {
     const w = tightest(limitsOf(r));
     return r.balance || (w ? `剩 ${leftOf(w)}%` : r.balanceError ? "没有读到" : "—");
   };
-  quietly($("providers"), JSON.stringify(rows), () => (rows.length ? [
+  quietly($("providers"), JSON.stringify([rows, state.currencies]), () => (rows.length ? [
     el("div", { className: "heads" }, ["供应商", "额度", "费用", "Token", "请求", "缓存命中"].map((h) => el("span", {}, h))),
-    rows.map((r) => el("div", { className: "line" },
-      el("span", {}, el("b", {}, r.name), el("small", {}, r.relay ? "中转站" : r.login ? "订阅账号" : "官方渠道")),
-      el("span", { title: r.balanceError || null }, purseText(r)),
-      costCell(r), el("span", {}, r.uncounted ? "—" : short(r.tokens)), el("span", {}, r.uncounted && !r.calls ? "—" : String(r.calls)),
-      el("span", { className: "hit" }, el("i", { className: "track" }, r.hitRate > 0 && el("i", { className: "fill", style: `width:${r.hitRate * 100}%` })), percent(r.hitRate)))),
+    rows.map((r) => {
+      const curSet = (state.currencies || {})[r.id] || "";
+      return el("div", { className: "line" },
+        el("span", {},
+          el("b", {}, r.name),
+          el("small", {},
+            r.relay ? "中转站" : r.login ? "订阅账号" : "官方渠道",
+            r.relay && el("button", { type: "button", className: "cur-btn", title: "切换该中转站显示币种（自动 / ¥ / $）", onclick: guard(() => cycleCurrency(r.id)) }, curSet ? CURRENCY_LABEL[curSet] : (r.currency === "CNY" ? "¥" : "$")))),
+        el("span", { title: r.balanceError || null }, purseText(r)),
+        costCell(r), el("span", {}, r.uncounted ? "—" : short(r.tokens)), el("span", {}, r.uncounted && !r.calls ? "—" : String(r.calls)),
+        el("span", { className: "hit" }, el("i", { className: "track" }, r.hitRate > 0 && el("i", { className: "fill", style: `width:${r.hitRate * 100}%` })), percent(r.hitRate)));
+    }),
   ] : [el("p", { className: "empty" }, "今天还没有用量，也没有能显示额度的供应商。")]));
 }
 

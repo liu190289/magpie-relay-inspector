@@ -13,12 +13,15 @@ const TYPICAL = {
 const NEW = "\nnew"; // 供应商的编号里不会有换行，不怕撞名
 const CLAUDE = /claude|opus|sonnet|haiku|fable/i;
 
-let state = { providers: [], checks: [], official: [], baselines: {}, menuBar: {}, pools: {} };
+let state = { providers: [], checks: [], official: [], baselines: {}, menuBar: {}, pools: {}, currencies: {} };
 let models = {};
 let jobs = [];
 let tab = "check";
 let job = null; // 正在看的那次检测
 let picks = new Set();
+let quickMode = false; // 快速体检：缩减签名与缓存轮次，默认跳过高消耗智商题
+let compareIds = []; // 记录页选中要横向对比的 2 条记录
+let comparePair = null; // 已加载的对比详情 [jobA, jobB]
 let slots = []; // 每根线对应哪项检测的第几次请求
 let polling = 0;
 let guessed = true; // 模型是自动填的，不是用户选的
@@ -132,14 +135,50 @@ const about = (id) => ({
   ability: measured() ? "和官方比，思考有没有缩水" : "和你设的基准比，有没有变笨",
   cache: "重复的内容有没有按缓存算",
 }[id]);
-const countOf = (c) => (signable() ? c.labels.length : c.basic);
+const countOf = (c) => {
+  if (!signable()) return c.id === "cache" && quickMode ? 4 : c.basic;
+  return quickMode ? (c.quick ?? c.labels.length) : c.labels.length;
+};
 const plan = () => state.checks.filter((c) => picks.has(c.id));
 const total = () => plan().reduce((sum, c) => sum + countOf(c), 0);
-const faceOf = (chosen) => (chosen.length === state.checks.length ? "全部四项" : chosen.map((c) => SHORT[c.id]).join("、") || "没有选");
+const faceOf = (chosen) => {
+  if (!chosen.length) return "没有选";
+  const prefix = quickMode ? "快速 · " : "";
+  return chosen.length === state.checks.length ? `${prefix}全部四项` : `${prefix}${chosen.map((c) => SHORT[c.id]).join("、")}`;
+};
 const fillChecks = () => checks.set(state.checks.map((c) => ({ value: c.id, title: c.name, note: `${countOf(c)} 次请求，${about(c.id)}` })), picks, faceOf(plan()));
 function sayChecks() {
   picks = checks.value;
   checks.say(faceOf(plan()));
+}
+
+/** 估算勾选项目的大致 token 与官价范围（美元），帮助用户决定跑快速档还是完整档。 */
+function estimateRun() {
+  const m = String(model.value || "").toLowerCase();
+  const price = /opus|fable|mythos/.test(m) ? [15, 75] : /haiku/.test(m) ? [0.8, 4] : /sonnet/.test(m) ? [3, 15] : /deepseek|qwen|glm|kimi|minimax/.test(m) ? [0.6, 2.4] : /gemini/.test(m) ? [1.25, 10] : [2.5, 10];
+  let inTok = 0;
+  let outTok = 0;
+  for (const c of plan()) {
+    if (c.id === "injection") { inTok += 3000; outTok += 500; }
+    if (c.id === "cache") { inTok += quickMode ? 12000 : 14000; outTok += 120; }
+    if (c.id === "fingerprint") {
+      if (signable()) { inTok += quickMode ? 3500 : 9000; outTok += quickMode ? 2200 : 5800; }
+      else { inTok += 1200; outTok += 1600; }
+    }
+    if (c.id === "ability") { inTok += 4500; outTok += 14000; }
+  }
+  const usd = (inTok * price[0] + outTok * price[1]) / 1e6;
+  const low = Math.max(0.01, usd * 0.7);
+  const high = Math.max(0.02, usd * 1.4);
+  const fmt = (v) => `$${v.toFixed(v < 1 ? 2 : 1)}`;
+  return { outTok, range: `${fmt(low)}–${fmt(high)}` };
+}
+
+function setQuickMode(next) {
+  quickMode = next;
+  picks = new Set(next ? ["injection", "fingerprint", "cache"] : state.checks.map((c) => c.id));
+  fillChecks();
+  render();
 }
 
 function choose(id, wantedModel) {
@@ -183,7 +222,7 @@ const start = guard(async () => {
   $("go").disabled = true;
   try {
     asked++;
-    job = await api("jobs", { method: "POST", body: { target, checks: [...picks] } });
+    job = await api("jobs", { method: "POST", body: { target, checks: [...picks], mode: quickMode ? "quick" : "full" } });
     stage.wave();
     render();
     poll();
@@ -284,8 +323,12 @@ function renderCheck(stagger) {
 
   if (!job) {
     roll(planned, String(total()));
+    const est = picks.size ? estimateRun() : null;
+    const estText = est ? `预计输出约 ${short(est.outTok)} token（按官价约 ${est.range}，具体看中转站倍率）。` : "";
     swap($("title"), picks.size ? idleTitle : "先选至少一项检测", picks.size ? "idle" : "none");
-    swap($("caption"), providerNow() ? `${before(providerNow().name)}还没有测过这个模型。会消耗它的额度，通常几分钟。` : "填好地址和密钥就能开始。会消耗这个中转站的额度，通常几分钟。");
+    swap($("caption"), providerNow()
+      ? `${before(providerNow().name)}还没有测过这个模型。${quickMode ? "快速体检跳过高消耗智商题，约 1 分钟。" : ""}${estText}`
+      : `填好地址和密钥就能开始。${estText}`);
     swap($("legend"), "每根线是一次请求");
   } else if (running) {
     roll(sent, String(trace.length));
@@ -294,14 +337,22 @@ function renderCheck(stagger) {
     swap($("caption"), runningCaption, "running");
     swap($("legend"), "每根线是一次请求，越高等得越久");
   } else {
+    const perfParts = [];
+    if (job.perf?.avgTtftMs != null) perfParts.push(`平均首字 ${msText(job.perf.avgTtftMs)}`);
+    if (job.perf?.avgTps != null) perfParts.push(`${job.perf.avgTps} tok/s`);
+    const costPart = job.usage ? `消耗 ${short(job.usage.total)} token（按官价估算约 ${money(job.usage.estUsd || 0)}）` : "";
+    const meta = [perfParts.join(" · "), costPart].filter(Boolean).join("；");
     swap($("title"), verdict());
-    swap($("caption"), `${job.target.model}，由 ${job.target.via === "agent" ? "Claude Code" : `直连 ${APIS[job.target.api]}`} 检测。${day(job.createdAt)}，${trace.length || job.requests} 次请求${job.elapsed ? `，用时 ${seconds(job.elapsed)}` : ""}。`);
+    swap($("caption"), `${job.target.model}，由 ${job.target.via === "agent" ? "Claude Code" : `直连 ${APIS[job.target.api]}`} ${job.mode === "quick" ? "快速体检" : "检测"}。${day(job.createdAt)}，${trace.length || job.requests} 次请求${job.elapsed ? `，用时 ${seconds(job.elapsed)}` : ""}${meta ? `。${meta}` : ""}。`);
     swap($("legend"), "每根线是一次请求，越高等得越久");
   }
 
-  // 有内置官方数据的型号不用自己设基准。
+  // 空闲时在右上角提供“快速体检 / 完整四项”档位切换；完成后提供设基准与导出报告。
   const scored = job?.checks.some((c) => c.id === "ability" && c.result?.stats?.output && !c.result.viz.baseline?.official);
-  swap($("aside"), job && !running ? [
+  swap($("aside"), !job ? [
+    button("快速体检", () => setQuickMode(true), { "data-active": quickMode ? "" : null, title: "跳过高消耗智商题、签名缩减为 1 轮，省时省钱" }),
+    button("完整四项", () => setQuickMode(false), { "data-active": !quickMode ? "" : null, title: "包含全部四项深度检测" }),
+  ] : !running ? [
     scored && button("设为智商基准", async (e) => {
       const node = e.currentTarget;
       state.baselines = await api(`jobs/${job.id}/baseline`, { method: "POST" });
@@ -313,7 +364,7 @@ function renderCheck(stagger) {
       swap(node, "已存到下载文件夹");
       node.title = path;
     }),
-  ] : null, job && !running ? job.id : "");
+  ] : null, !job ? `mode-${quickMode}` : !running ? job.id : "");
 
   state.checks.forEach((info, i) => {
     const check = job?.checks.find((c) => c.id === info.id);
@@ -375,7 +426,8 @@ function checkScene() {
       const title = state.checks.find((c) => c.id === check).labels[k];
       if (!entry) return job && !running ? null : { title, note: job ? "还没轮到" : "还没测" };
       if (entry.ms === null) return { title, note: `已等 ${seconds(performance.now() - (started.get(`${job.id}-${i}`) ?? performance.now()))}` };
-      return { title: entry.label, note: [seconds(entry.ms), entry.note].filter(Boolean).join("，") };
+      const speed = [entry.ttftMs != null && `首字 ${msText(entry.ttftMs)}`, entry.tps != null && `${entry.tps} tok/s`].filter(Boolean).join(" · ");
+      return { title: entry.label, note: [seconds(entry.ms), speed, entry.note].filter(Boolean).join("，") };
     },
   };
 }
@@ -397,37 +449,119 @@ function renderSections() {
   if (job && job.state !== "running" && !root.querySelector(".foot")) root.append(el("p", { className: "foot" }, "一次检测只是线索，不能证明中转站造假。下结论前请多测几次。"));
 }
 
-/* 记录页 */
+/* 记录页与双站对比（PK） */
+function toggleCompare(id) {
+  if (compareIds.includes(id)) compareIds = compareIds.filter((x) => x !== id);
+  else compareIds = [...compareIds.slice(-1), id];
+  if (comparePair && !compareIds.every((x) => comparePair.some((p) => p.id === x))) comparePair = null;
+  renderRecords();
+  if (tab === "history") renderHistory();
+}
+
+async function openCompare() {
+  if (compareIds.length !== 2) return;
+  comparePair = await Promise.all(compareIds.map((id) => api(`jobs/${id}`)));
+  renderRecords();
+  if (tab === "history") renderHistory();
+}
+
+function compareCell(j, id) {
+  const c = (j.checks || []).find((x) => x.id === id);
+  if (!c?.result) return el("span", { className: "muted" }, "未测");
+  const { viz, stats, level } = c.result;
+  let note = "";
+  if (id === "injection" && viz) note = `多出 ${short(viz.hidden)} token`;
+  else if (id === "fingerprint" && stats?.rounds) note = `签名 ${stats.verified}/${stats.rounds}${stats.top ? ` · ${stats.top}` : ""}`;
+  else if (id === "fingerprint" && stats?.top) note = `${stats.top} (${stats.probability}%)`;
+  else if (id === "ability" && stats?.total) note = `${stats.share != null ? `思考 ${stats.share}% · ` : ""}${stats.passed}/${stats.total} 题`;
+  else if (id === "cache" && stats) note = `${stats.hits}/${stats.repeats} 次 · ${stats.hitRate}%`;
+  return el("div", { className: "cmp-cell" }, badge(level), note && el("small", {}, note));
+}
+
+function compareSection([a, b]) {
+  const rows = [
+    ["综合结论", badge(a.level), badge(b.level)],
+    ["调用方式", `${a.target.via === "agent" ? "Claude Code" : "直连"} · ${a.mode === "quick" ? "快速" : "完整"}`, `${b.target.via === "agent" ? "Claude Code" : "直连"} · ${b.mode === "quick" ? "快速" : "完整"}`],
+    ["提示词注入", compareCell(a, "injection"), compareCell(b, "injection")],
+    ["模型真伪", compareCell(a, "fingerprint"), compareCell(b, "fingerprint")],
+    ["模型智商", compareCell(a, "ability"), compareCell(b, "ability")],
+    ["缓存读取", compareCell(a, "cache"), compareCell(b, "cache")],
+    ["平均首字 (TTFT)", msText(a.perf?.avgTtftMs), msText(b.perf?.avgTtftMs)],
+    ["生成速度 (TPS)", a.perf?.avgTps != null ? `${a.perf.avgTps} tok/s` : "—", b.perf?.avgTps != null ? `${b.perf.avgTps} tok/s` : "—"],
+    ["平均单次耗时", msText(a.perf?.avgMs), msText(b.perf?.avgMs)],
+    ["本次检测消耗", a.usage ? `${short(a.usage.total)} tok · 约 ${money(a.usage.estUsd || 0)}` : "—", b.usage ? `${short(b.usage.total)} tok · 约 ${money(b.usage.estUsd || 0)}` : "—"],
+  ];
+  return el("section", { className: "section compare-panel" },
+    el("header", {}, el("div", {}, el("h3", {}, "双站横向对比"), el("p", { className: "hint" }, `${day(a.createdAt)} vs ${day(b.createdAt)}`))),
+    el("div", { className: "body" },
+      el("div", { className: "scroll" },
+        el("table", { className: "cmp-table" },
+          el("thead", {}, el("tr", {},
+            el("th", {}, "维度"),
+            el("th", {}, el("b", {}, a.target.name), el("small", {}, ` ${a.target.model}`)),
+            el("th", {}, el("b", {}, b.target.name), el("small", {}, ` ${b.target.model}`)))),
+          el("tbody", {}, rows.map(([label, va, vb]) => el("tr", {}, el("td", { className: "cmp-k" }, label), el("td", {}, va), el("td", {}, vb))))))));
+}
+
 function renderHistory() {
   const count = (test) => jobs.filter((j) => j.state === "done" && test(j.level)).length;
   const bad = count((l) => l === "abnormal" || l === "suspicious");
-  swap($("title"), jobs.length ? `测过 ${jobs.length} 次` : "还没有检测记录");
-  swap($("caption"), jobs.length ? `${bad} 次发现问题，${count((l) => l === "ok")} 次没有问题。点一条可以看详情。` : "测完一次，结果会自动留在这里。");
-  swap($("aside"), null, "");
+  swap($("title"), comparePair ? `${before(comparePair[0].target.name)}vs${after(comparePair[1].target.name)}` : jobs.length ? `测过 ${jobs.length} 次` : "还没有检测记录");
+  swap($("caption"), comparePair
+    ? "并排对比两次检测的四项结论、首字延迟、生成速度与消耗。"
+    : jobs.length ? `${bad} 次发现问题，${count((l) => l === "ok")} 次没有问题。点一条看详情，勾选两条可横向对比。` : "测完一次，结果会自动留在这里。");
+  swap($("aside"), comparePair ? [
+    button("导出对比", async (e) => {
+      const node = e.currentTarget;
+      const { path } = await api("compare", { method: "POST", body: { ids: comparePair.map((p) => p.id) } });
+      swap(node, "已存到下载文件夹");
+      node.title = path;
+    }),
+    button("退出对比", () => {
+      comparePair = null;
+      compareIds = [];
+      renderRecords();
+      renderHistory();
+    }),
+  ] : compareIds.length ? [
+    compareIds.length === 2 && button("对比选中 (2)", openCompare, { "data-active": "" }),
+    button("取消选择", () => {
+      compareIds = [];
+      renderRecords();
+      renderHistory();
+    }),
+  ] : null, comparePair ? `cmp-${comparePair.map((p) => p.id).join()}` : `pick-${compareIds.join()}`);
 }
 
 function renderRecords() {
   const wanted = $("find").value.trim().toLowerCase();
   const found = jobs.filter((j) => `${j.target.name} ${j.target.model} ${j.target.host}`.toLowerCase().includes(wanted));
   const saved = Object.entries(state.baselines);
-  quietly($("history-details"), JSON.stringify([found, saved, new Date().toDateString()]), () => {
+  quietly($("history-details"), JSON.stringify([found, saved, compareIds, comparePair?.map((p) => p.id), new Date().toDateString()]), () => {
     const glow = el("span", { className: "glow" });
-    const runs = el("div", { className: "runs", onpointerleave: () => glow.removeAttribute("data-on") }, glow, found.map((j) => el("div", { className: "run", onpointerenter: (e) => {
-      const first = !glow.hasAttribute("data-on");
-      if (first) glow.style.transition = "none";
-      glow.style.transform = `translateY(${e.currentTarget.offsetTop}px)`;
-      glow.style.height = `${e.currentTarget.offsetHeight}px`;
-      glow.getBoundingClientRect();
-      glow.style.transition = "";
-      glow.setAttribute("data-on", "");
-    } },
-      el("button", { type: "button", className: "open", "aria-label": `查看 ${j.target.name} ${j.target.model}`, onclick: guard(() => openRecord(j)) }),
-      mini(j.checks),
-      el("span", { className: "who" }, el("b", {}, j.target.name), el("small", {}, j.target.model)),
-      el("span", { className: "how" }, j.target.via === "agent" ? "Claude Code" : "直连"),
-      el("span", { className: "when" }, day(j.createdAt)),
-      j.state === "running" ? el("span", { className: "badge" }, spinner(), "检测中") : j.state === "cancelled" ? el("span", { className: "badge" }, "已停止") : badge(j.level),
-      j.state !== "running" && el("button", { type: "button", className: "remove", "aria-label": "删除这条记录", title: "删除", onclick: guard(() => removeRecord(j)) }, cross()))));
+    const runs = el("div", { className: "runs", onpointerleave: () => glow.removeAttribute("data-on") }, glow, found.map((j) => {
+      const picked = compareIds.includes(j.id);
+      const speed = [j.perf?.avgTtftMs != null && `首字 ${msText(j.perf.avgTtftMs)}`, j.perf?.avgTps != null && `${j.perf.avgTps} tok/s`].filter(Boolean).join(" · ");
+      return el("div", { className: "run", "data-picked": picked ? "" : null, onpointerenter: (e) => {
+        const first = !glow.hasAttribute("data-on");
+        if (first) glow.style.transition = "none";
+        glow.style.transform = `translateY(${e.currentTarget.offsetTop}px)`;
+        glow.style.height = `${e.currentTarget.offsetHeight}px`;
+        glow.getBoundingClientRect();
+        glow.style.transition = "";
+        glow.setAttribute("data-on", "");
+      } },
+        el("button", { type: "button", className: "open", "aria-label": `查看 ${j.target.name} ${j.target.model}`, onclick: guard(() => openRecord(j)) }),
+        j.state === "done"
+          ? el("button", { type: "button", className: "pick", "aria-pressed": String(picked), title: picked ? "取消对比勾选" : "勾选用于双站对比", onclick: () => toggleCompare(j.id) }, picked ? "已选" : "对比")
+          : el("span", { className: "pick-empty" }),
+        mini(j.checks),
+        el("span", { className: "who" }, el("b", {}, j.target.name), el("small", {}, j.target.model)),
+        el("span", { className: "how" }, `${j.target.via === "agent" ? "Claude Code" : "直连"}${j.mode === "quick" ? " · 快速" : ""}`, speed && el("small", {}, speed)),
+        el("span", { className: "when" }, day(j.createdAt)),
+        j.state === "running" ? el("span", { className: "badge" }, spinner(), "检测中") : j.state === "cancelled" ? el("span", { className: "badge" }, "已停止") : badge(j.level),
+        j.state !== "running" && el("button", { type: "button", className: "remove", "aria-label": "删除这条记录", title: "删除", onclick: guard(() => removeRecord(j)) }, cross()));
+    }));
 
     const baselines = el("section", { className: "section" }, el("header", {}, el("div", {}, el("h3", {}, "智商基准"))), el("div", { className: "body" },
       el("p", { className: "lead" }, saved.length ? "测同一个模型时，会和这里的基准对比。" : "常见的 Claude 型号已经内置官方数据，不用设。其他模型先用官方或可信的渠道测一次，再点“设为智商基准”，之后就能对比。"),
@@ -435,7 +569,7 @@ function renderRecords() {
         state.baselines = await api(`baselines/${encodeURIComponent(id)}`, { method: "DELETE" });
         renderRecords();
       }) }, cross()))))));
-    return [found.length ? runs : el("p", { className: "empty" }, jobs.length ? "没有找到匹配的记录。" : "选好中转站，点“开始检测”就行。"), baselines];
+    return [comparePair && compareSection(comparePair), found.length ? runs : el("p", { className: "empty" }, jobs.length ? "没有找到匹配的记录。" : "选好中转站，点“开始检测”就行。"), baselines];
   });
 }
 async function loadRecords() {
@@ -464,6 +598,8 @@ async function openRecord({ id, target }) {
 async function removeRecord({ id }) {
   await api(`jobs/${id}`, { method: "DELETE" });
   jobs = jobs.filter((j) => j.id !== id);
+  compareIds = compareIds.filter((x) => x !== id);
+  if (comparePair?.some((p) => p.id === id)) comparePair = null;
   if (job?.id === id) job = null;
   renderRecords();
   renderHistory();

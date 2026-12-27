@@ -81,9 +81,16 @@ test("Claude Code agent", options, async (t) => {
 
 test("Claude Code 没有留下会话时只是报错，不会连累整个插件", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "relay-agent-"));
-  const fake = join(dataDir, "claude");
-  writeFileSync(fake, `#!/bin/sh\ncat > /dev/null\necho '{"type":"result","subtype":"success","is_error":false,"result":"OK","usage":{"input_tokens":5,"output_tokens":1}}'\n`);
-  chmodSync(fake, 0o755);
+  const payload = JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "OK", usage: { input_tokens: 5, output_tokens: 1 } });
+  const fake = join(dataDir, process.platform === "win32" ? "claude.cmd" : "claude");
+  if (process.platform === "win32") {
+    const js = join(dataDir, "fake-claude.mjs");
+    writeFileSync(js, `process.stdin.resume(); process.stdin.on("end", () => console.log(${JSON.stringify(payload)}));\n`);
+    writeFileSync(fake, `@echo off\r\n"${process.execPath}" "${js}" %*\r\n`);
+  } else {
+    writeFileSync(fake, `#!/bin/sh\ncat > /dev/null\necho '${payload}'\n`);
+    chmodSync(fake, 0o755);
+  }
   const client = createAgentClient({ baseUrl: "http://127.0.0.1:1", api: "anthropic", key: "k", model: "claude-opus-5-6", headers: {} }, { claude: fake, dataDir });
   const messages = [{ role: "user", content: "hi" }];
   assert.equal((await client.send({ messages })).turn, null);

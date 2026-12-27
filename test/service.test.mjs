@@ -87,7 +87,7 @@ test("完整流程：检测、保存、导出、设基准、删除", async () =>
   const files = readdirSync(join(dir, "data"), { recursive: true }).map((f) => join(dir, "data", f)).filter((f) => statSync(f).isFile());
   for (const file of files) {
     assert.ok(!readFileSync(file, "utf8").includes(mock.key), file);
-    assert.equal(statSync(file).mode & 0o077, 0, file);
+    if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o077, 0, file);
   }
   await call(`api/jobs/${job.id}`, { method: "DELETE" });
   assert.equal((await call(`api/jobs/${job.id}`)).status, 404);
@@ -178,4 +178,36 @@ test("菜单栏：卡片文字按行拆开，每行不超过 10 个字", async (
   json.rows[0].brief = "额度: $1234567.89 · x";
   for (const part of toCard(json, "relay").balance.split(" · ")) assert.ok(part.length <= 10, part);
   assert.equal(toCard(json, "relay").balance.split(" · ").length, 4);
+});
+
+test("快速体检、TTFT/TPS、真实消耗汇总与双站对比导出", async () => {
+  const startA = await call("api/jobs", { method: "POST", body: { target: { provider: "relay", model: "claude-opus-5-6", via: "direct" }, checks: ["injection", "fingerprint", "cache"], mode: "quick" } });
+  assert.equal(startA.status, 200, startA.text);
+  const jobA = await finish(startA.json.id);
+  assert.equal(jobA.mode, "quick");
+  assert.equal(jobA.level, "ok");
+  assert.equal(jobA.requests, 7 + 10 + 4, "快速模式缩减签名和缓存轮次");
+  assert.ok(jobA.perf.avgMs >= 0 && jobA.perf.samples === 21);
+  assert.ok(jobA.perf.avgTtftMs !== null && jobA.perf.avgTtftMs >= 0, "流式请求应记录首字延迟 TTFT");
+  assert.ok(jobA.usage && jobA.usage.input > 0 && jobA.usage.output > 0 && jobA.usage.estUsd >= 0);
+
+  const startB = await call("api/jobs", { method: "POST", body: { target: { provider: "relay", model: "claude-sonnet-5-6", via: "direct" }, checks: ["injection", "cache"], mode: "quick" } });
+  const jobB = await finish(startB.json.id);
+
+  assert.equal((await call("api/compare", { method: "POST", body: { ids: [jobA.id, jobA.id] } })).status, 400);
+  const cmp = await call("api/compare", { method: "POST", body: { ids: [jobA.id, jobB.id] } });
+  assert.equal(cmp.status, 200, cmp.text);
+  assert.match(cmp.json.markdown, /# 中转站横向对比：/);
+  assert.match(cmp.json.markdown, /平均首字延迟 \(TTFT\)/);
+  assert.match(readFileSync(cmp.json.path, "utf8"), /claude-opus-5-6/);
+});
+
+test("币种切换接口：支持将中转站切换为人民币并同步菜单栏", async () => {
+  assert.equal((await call("api/currencies", { method: "POST", body: { provider: "relay", currency: "EUR" } })).status, 400);
+  assert.deepEqual((await call("api/currencies", { method: "POST", body: { provider: "relay", currency: "CNY" } })).json, { relay: "CNY" });
+  const { json } = await call("api/usage");
+  assert.equal(json.rows[0].currency, "CNY");
+  assert.equal(json.rows[0].balance, "¥12.50");
+  assert.equal(json.cards.relay.balance, "¥12.50 · ≈¥0.250 · Σ5.5K · 缓存80%");
+  assert.deepEqual((await call("api/currencies", { method: "POST", body: { provider: "relay", currency: "" } })).json, {});
 });

@@ -32,9 +32,10 @@ const guard = (fn) => async (...args) => {
 };
 
 const short = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e4 ? `${(n / 1e3).toFixed(1)}K` : Math.round(n).toLocaleString("en-US"));
-const money = (n) => `$${n.toFixed(n > 0 && n < 1 ? 3 : 2)}`;
+const money = (n, currency = "USD") => `${currency === "CNY" ? "¥" : "$"}${n.toFixed(n > 0 && n < 1 ? 3 : 2)}`;
 const percent = (n) => (n === null ? "—" : `${Math.round(n * 100)}%`);
 const seconds = (ms) => (ms < 9950 ? `${(ms / 1000).toFixed(1)} 秒` : ms < 60_000 ? `${Math.round(ms / 1000)} 秒` : `${Math.floor(ms / 60_000)} 分 ${Math.round((ms % 60_000) / 1000)} 秒`);
+const msText = (ms) => (ms == null ? "—" : ms < 1000 ? `${Math.round(ms)}ms` : seconds(ms));
 const clock = (iso) => new Date(iso).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 const day = (iso) => (new Date(iso).toDateString() === new Date().toDateString() ? `今天 ${clock(iso)}` : new Date(iso).toLocaleString("zh-CN", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" }));
 

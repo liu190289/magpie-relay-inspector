@@ -136,7 +136,7 @@ test("密钥：不进网址，不跟随跳转，不写进文件和报错", async
   const file = join(dir, "data", "bills.json");
   const text = readFileSync(file, "utf8") + JSON.stringify([...found]);
   assert.ok(!text.includes(bounce.key) && !text.includes("sk-wrong"));
-  assert.equal(statSync(file).mode & 0o077, 0);
+  if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o077, 0);
 });
 
 test("号池：取可用账号的平均值和最早的重置时间", async () => {
@@ -199,4 +199,40 @@ test("用量：真实扣费代替估算，菜单栏文字不变，展开后有�
   assert.deepEqual(pooled.windows.map((w) => [w.pool, w.name, w.used]), [["号池", "5 hours", 20], [undefined, "Claude · 7 days", undefined], [undefined, "5 hours", 30]]);
   assert.match(pooled.windows[1].display, /^\d\d:\d\d 重置$/);
   assert.ok(pooled.windows.every((w) => w.aside && w.model), "否则会把菜单栏上的数字换成百分比");
+});
+
+test("Lyn-Relay 号池格式（/_quota/api）：兼容 window_5h/window_7d、used_pct、reset_in_seconds 和停用过滤", async () => {
+  const lynQuota = {
+    ok: true,
+    accounts: [
+      { slot: 1, label: "Claude 01", platform: "anthropic", status: "online", window_5h: { remaining_pct: 90, used_pct: 10, reset_in_seconds: 3600 }, window_7d: { remaining_pct: 70, used_pct: 30, reset_in_seconds: 86400 } },
+      { slot: 2, label: "Claude 02", platform: "anthropic", status: "online", window_5h: { remaining_pct: 50, reset_in_seconds: 1800 }, window_7d: { remaining_pct: 50, used_pct: 50, reset_in_seconds: 172800 } },
+      { slot: 3, label: "Claude 03", platform: "anthropic", status: "offline", window_5h: { remaining_pct: 0, used_pct: 100, reset_in_seconds: 600 }, window_7d: { remaining_pct: 0, used_pct: 100, reset_in_seconds: 600 } },
+    ],
+  };
+  const parsed = poolOf(lynQuota);
+  assert.deepEqual([parsed.accounts, parsed.usable], [3, 2]);
+  assert.deepEqual(parsed.windows.map((w) => [w.name, w.used]), [["5 hours", 30], ["7 days", 40]]);
+  assert.ok(Date.parse(parsed.windows[0].resetsAt) - Date.now() <= 1805_000, "最早重置时间应取 1800s");
+
+  const site = await relayWith({ "GET /quota": { status: 404 }, "GET /_quota/api": lynQuota });
+  const fromPage = await readPool(`${site.url}/quota`);
+  assert.deepEqual(fromPage.windows.map((w) => [w.name, w.used]), [["5 hours", 30], ["7 days", 40]]);
+});
+
+test("人民币币种自动识别与手动切换", async () => {
+  const rmbSite = await relayWith({ "GET /v1/usage": () => ({ unit: "CNY", remaining: 88.5, usage: { today: { requests: 2, actual_cost: 3.25 } } }) });
+  const { dir, billing } = setup(provider("rmb", rmbSite, { name: "人民币站" }));
+  const gateway = createServer((req, res) => res.end(JSON.stringify(req.url.includes("usage") ? { series: [], providers: [{ provider: "rmb", calls: 2, input: 100, output: 20, cost: 1 }] } : { data: [] })));
+  await new Promise((r) => gateway.listen(0, "127.0.0.1", r));
+  open.push({ close: () => (gateway.closeAllConnections(), new Promise((r) => gateway.close(r))) });
+  const now = await readUsage({ gateway: `http://127.0.0.1:${gateway.address().port}`, configDir: dir, billing, wait: 5000 });
+  const row = now.rows.find((r) => r.id === "rmb");
+  assert.deepEqual([row.currency, row.balance], ["CNY", "¥88.50"]);
+  assert.equal(now.totals.currency, "CNY");
+  assert.equal(toCard(now, "rmb").balance, "¥88.50 · ¥3.25 · Σ120 · 缓存0%");
+
+  const forcedUsd = await readUsage({ gateway: `http://127.0.0.1:${gateway.address().port}`, configDir: dir, billing, currencies: { rmb: "USD" } });
+  assert.equal(forcedUsd.rows[0].balance, "$88.50");
+  assert.equal(toCard(forcedUsd, "rmb").balance, "$88.50 · $3.25 · Σ120 · 缓存0%");
 });
