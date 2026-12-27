@@ -32,8 +32,8 @@ async function hooksWith({ auths = {}, providers = [], used = [] }) {
   await new Promise((r) => gateway.listen(0, "127.0.0.1", r));
   open.push({ close: () => (gateway.closeAllConnections(), new Promise((r) => gateway.close(r))) });
   const options = { gateway: `http://127.0.0.1:${gateway.address().port}`, configDir, dataDir: join(configDir, "data") };
-  const { auth } = menuBarHooks({ options, settings: () => ({}), billing: createBilling(options) });
-  return { auth, save, configDir, card: (login) => auth.usage(async () => login) };
+  const { auth, provider, config } = menuBarHooks({ options, settings: () => ({}), billing: createBilling(options) });
+  return { auth, provider, config, save, configDir, card: (login) => auth.usage(async () => login) };
 }
 const deepseek = { id: "ds", name: "DeepSeek", preset: "deepseek", key: "sk-ds-official", chat: "https://api.deepseek.invalid/v1" };
 
@@ -126,4 +126,31 @@ test("同一把密钥已经加进 Magpie 时不重复算；读不到时写明原
   site["GET /api/status"] = { status: 503 };
   const broken = await hooksWith({ auths: { "relay-usage": filled } });
   assert.match((await broken.card(filled)).error, /没有读到 .* 503/);
+});
+
+test("填了密钥的账号能取到模型，请求原样转发；占位的账号说明模型在哪", async () => {
+  const models = [{ id: "claude-opus-5-6", display_name: "Opus" }, { id: "gpt-x", supported_endpoint_types: ["openai"] }, { id: "[官转] Claude-X" }];
+  const mock = await relayWith({ ...newApi({ total_available: 5 }), "GET /v1/models": () => ({ data: models }) });
+  const { key, metadata } = await signIn({ baseUrl: mock.url, apiKey: mock.key });
+  const filled = { type: "api", key, metadata };
+  const { provider, config, auth } = await hooksWith({ auths: { "relay-usage": filled }, providers: [deepseek, { id: "a", name: "测试", key: "sk-other", anthropic: "https://a.invalid" }] });
+  const settings = {};
+  await config(settings);
+  assert.equal(settings.provider["relay-usage"].passthrough, true, "只收 Claude Code 的中转站，改过的请求不认");
+  const list = await provider.models({}, { auth: filled });
+  assert.deepEqual(Object.values(list).map((m) => [m.id, m.api.npm, m.api.url]), [["claude-opus-5-6", "@ai-sdk/anthropic", `${mock.url}/v1`], ["gpt-x", "@ai-sdk/openai-compatible", `${mock.url}/v1`], ["[官转] Claude-X", "@ai-sdk/anthropic", `${mock.url}/v1`]]);
+  assert.deepEqual(await auth.loader(async () => filled), { apiKey: key, baseURL: `${mock.url}/v1` });
+
+  const placeholder = { type: "api", key: "local-usage-card", metadata: { email: "今日用量" } };
+  const none = await provider.models({}, { auth: placeholder });
+  assert.deepEqual([Object.keys(none), none[Symbol.for("magpie.fellBackWhy")]], [[], "这个账号只看用量，模型在供应商“测试”里"]);
+  assert.deepEqual(await auth.loader(async () => placeholder), {});
+  await assert.rejects(provider.models({}, { auth: { ...filled, key: "sk-wrong-key" } }), (error) => /没有取到 .* 401/.test(error.message) && !error.message.includes("sk-"));
+});
+
+test("加进 Magpie 的中转站：费用和 token 用同一本账；经插件转发的不重复算", async () => {
+  const mock = await relayWith(newApi({ total_available: 5_000_000 }));
+  const filled = { type: "api", key: "local-usage-card", metadata: { email: "今日用量" } };
+  const { card } = await hooksWith({ auths: { "relay-usage": filled }, providers: [{ id: "a", name: "测试", key: mock.key, anthropic: mock.url }], used: [{ provider: "relay-usage", calls: 5, input: 9e6, output: 1, cost: 50 }] });
+  assert.equal((await card(filled)).balance, "$10.00 · $1.00 · Σ2.1K · 缓存75%");
 });

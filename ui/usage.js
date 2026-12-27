@@ -113,7 +113,7 @@ function renderUsage(stagger) {
       node.disabled = false;
     }
   })], "usage");
-  swap($("legend"), `每小时用掉的 token${rows.some((r) => r.own && r.tokens) ? "（只有经过 Magpie 的）" : ""}，浅色部分来自缓存`);
+  swap($("legend"), `每小时用掉的 token${rows.some((r) => r.elsewhere) ? "（只有经过 Magpie 的）" : ""}，浅色部分来自缓存`);
   setColumn(0, { name: "剩余额度", ...purse(rows) });
   setColumn(1, { name: "Token", value: short(totals.tokens), note: `其中输出 ${short(totals.output)}` });
   setColumn(2, { name: "缓存命中", value: percent(totals.hitRate), note: totals.hitRate === null ? "还没有用量" : `${short(totals.cacheRead)} 来自缓存` });
