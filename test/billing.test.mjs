@@ -213,7 +213,23 @@ test("Lyn-Relay 号池格式（/_quota/api）：兼容 window_5h/window_7d、use
   const parsed = poolOf(lynQuota);
   assert.deepEqual([parsed.accounts, parsed.usable], [3, 2]);
   assert.deepEqual(parsed.windows.map((w) => [w.name, w.used]), [["5 hours", 30], ["7 days", 40]]);
+  assert.deepEqual(parsed.items.map((a) => [a.label, a.windows.map((w) => [w.name, w.used])]), [
+    ["Claude 01", [["5 hours", 10], ["7 days", 30]]],
+    ["Claude 02", [["5 hours", 50], ["7 days", 50]]],
+  ]);
   assert.ok(Date.parse(parsed.windows[0].resetsAt) - Date.now() <= 1805_000, "最早重置时间应取 1800s");
+
+  // 验证 Magpie 卡片在账号 <= 6 个时逐号独立展示，超过 6 个时自动回退为号池汇总
+  const perAccountCard = toCard({ rows: [{ id: "lyn", name: "api.lyn-relay.win", relay: true, cost: 1, tokens: 100, hitRate: 0.5, balance: "¥10.00", brief: "¥10.00", currency: "CNY", limits: [], pool: parsed }] }, "lyn");
+  assert.deepEqual(perAccountCard.windows.map((w) => [w.pool, w.name, w.used]), [
+    ["Claude 01", "5 hours", 10],
+    ["Claude 01", "7 days", 30],
+    ["Claude 02", "5 hours", 50],
+    ["Claude 02", "7 days", 50],
+  ]);
+  const bigPool = poolOf({ accounts: Array.from({ length: 7 }, (_, i) => ({ label: `Claude 0${i + 1}`, status: "online", window_5h: { used_pct: 20 } })) });
+  const mergedCard = toCard({ rows: [{ id: "big", name: "big", relay: true, cost: 1, tokens: 100, hitRate: 0.5, balance: "$10.00", brief: "$10.00", currency: "USD", limits: [], pool: bigPool }] }, "big");
+  assert.deepEqual(mergedCard.windows.map((w) => [w.pool, w.name, w.used]), [["号池", "5 hours", 20]]);
 
   const site = await relayWith({ "GET /quota": { status: 404 }, "GET /_quota/api": lynQuota });
   const fromPage = await readPool(`${site.url}/quota`);

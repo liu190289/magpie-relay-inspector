@@ -14,9 +14,15 @@ const poolRelay = createPicker($("pool-relay"), { label: "中转站", onPick: ()
 /* 限额 */
 const leftOf = (w) => Math.max(0, Math.round(100 - w.used));
 const tightest = (windows) => windows.reduce((worst, w) => (w.used !== null && (!worst || w.used > worst.used) ? w : worst), null);
-/** 一家的全部限额，号池排在前面。 */
+/** 一家的全部限额，号池排在前面。可用账号 ≤ 6 个时逐号独立展示，更多时按号池平均显示。 */
+const poolLimitsOf = (pool) => {
+  if (Array.isArray(pool?.items) && pool.items.length > 0 && pool.items.length <= 6) {
+    return pool.items.flatMap((acc) => (acc.windows || []).map((w) => ({ ...w, label: `${acc.label} · ${spanName(w.name)}` })));
+  }
+  return (pool?.windows || []).map((w) => ({ ...w, label: `${w.platform && `${w.platform} `}号池 ${spanName(w.name)}` }));
+};
 const limitsOf = (r) => [
-  ...(r.pool?.windows || []).map((w) => ({ ...w, label: `${w.platform && `${w.platform} `}号池 ${spanName(w.name)}` })),
+  ...poolLimitsOf(r.pool),
   ...r.limits.flatMap(({ who, windows }) => windows.map((w) => ({ ...w, label: spanName(w.name), who: r.limits.length > 1 ? who : "" }))),
 ];
 
