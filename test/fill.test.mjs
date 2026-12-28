@@ -128,7 +128,7 @@ test("同一把密钥已经加进 Magpie 时不重复算；读不到时写明原
   assert.match((await broken.card(filled)).error, /没有读到 .* 503/);
 });
 
-test("填了密钥的账号能取到模型，请求原样转发；占位的账号说明模型在哪", async () => {
+test("填了密钥的账号能取到模型，请求原样转发；占位的账号没有模型，也不报错", async () => {
   const models = [{ id: "claude-opus-5-6", display_name: "Opus" }, { id: "gpt-x", supported_endpoint_types: ["openai"] }, { id: "[官转] Claude-X" }];
   const mock = await relayWith({ ...newApi({ total_available: 5 }), "GET /v1/models": () => ({ data: models }) });
   const { key, metadata } = await signIn({ baseUrl: mock.url, apiKey: mock.key });
@@ -143,7 +143,7 @@ test("填了密钥的账号能取到模型，请求原样转发；占位的账�
 
   const placeholder = { type: "api", key: "local-usage-card", metadata: { email: "今日用量" } };
   const none = await provider.models({}, { auth: placeholder });
-  assert.deepEqual([Object.keys(none), none[Symbol.for("magpie.fellBackWhy")]], [[], "这个账号只看用量，模型在供应商“测试”里"]);
+  assert.deepEqual([Object.keys(none), Object.getOwnPropertySymbols(none)], [[], []], "带上说明的话，Magpie 会当成失败弹出来");
   assert.deepEqual(await auth.loader(async () => placeholder), {});
   await assert.rejects(provider.models({}, { auth: { ...filled, key: "sk-wrong-key" } }), (error) => /没有取到 .* 401/.test(error.message) && !error.message.includes("sk-"));
 });
