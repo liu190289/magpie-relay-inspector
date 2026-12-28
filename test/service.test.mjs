@@ -122,6 +122,46 @@ test("不是 Claude 时只采集数字样本，预告的次数也跟着少", asy
   assert.equal((await call("api/state")).json.checks.find((c) => c.id === "fingerprint").basic, 3);
 });
 
+test("404 时分得清是地址还是模型名：别的请求成功过，就不再怀疑地址", async () => {
+  const picky = await startMock({ only: ["claude-opus-5-6"], turnAway: { status: 404, message: "Not Found" } });
+  try {
+    const run = async (model) => (await finish((await call("api/jobs", { method: "POST", body: { target: { manual: { baseUrl: picky.url, key: picky.key, api: "anthropic" }, model, via: "direct" }, checks: ["fingerprint"] } })).json.id)).checks[0];
+    const swapped = (await run("claude-opus-5-6")).trace.filter((t) => t.diagnosis);
+    assert.deepEqual(swapped.map((t) => [t.label, t.diagnosis.title]), [["换个型号，去掉思考", "中转站不支持当前模型名（404）"], ["换个型号，带上思考", "中转站不支持当前模型名（404）"]]);
+    assert.equal((await run("claude-opus-5-5")).result.diagnosis.title, "地址或模型名对不上（404）");
+  } finally {
+    await picky.close();
+  }
+});
+
+test("前面成功过就不怪地址，哪怕中转站从不上报用量", async () => {
+  let asked = 0;
+  const flaky = createServer((req, res) => {
+    req.resume();
+    if (++asked > 3) return res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Just a moment...</title>");
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ choices: [{ message: { content: "OK" }, finish_reason: "stop" }] }));
+  });
+  await new Promise((r) => flaky.listen(0, "127.0.0.1", r));
+  try {
+    const job = (await call("api/jobs", { method: "POST", body: { target: { manual: { baseUrl: `http://127.0.0.1:${flaky.address().port}`, key: "sk-x", api: "chat" }, model: "gpt-6", via: "direct" }, checks: ["injection"] } })).json;
+    const { trace } = (await finish(job.id)).checks[0];
+    assert.ok(trace.some((t) => /返回的是一个网页/.test(t.note)));
+    assert.deepEqual(trace.filter((t) => t.diagnosis), []);
+    assert.ok(trace.every((t) => !("answered" in t)), "记录里不留多余的字段");
+  } finally {
+    flaky.closeAllConnections();
+    flaky.close();
+  }
+});
+
+test("检测前的预估：按选中的型号和接口给，完整和快速各一份", async () => {
+  const { json } = await call("api/estimate?model=claude-opus-5-6&api=anthropic");
+  assert.deepEqual(Object.keys(json), ["full", "quick"]);
+  assert.ok(json.full.ability.output > 14_000 && json.full.ability.usd > 0.2 && json.full.ability.usd < 0.5);
+  assert.equal((await call("api/estimate?model=llama-5&api=chat")).json.full.cache.usd, null);
+  assert.equal((await call("api/estimate")).status, 200, "还没选模型");
+});
+
 test("临时填写：密钥错误时停止后面的检测", async () => {
   const body = { target: { model: "m", manual: { baseUrl: mock.url, key: "sk-bad", api: "chat" } }, checks: ["injection", "cache"] };
   const job = await finish((await call("api/jobs", { method: "POST", body })).json.id);
@@ -189,16 +229,20 @@ test("快速体检、TTFT/TPS、真实消耗汇总与双站对比导出", async 
   assert.equal(jobA.requests, 7 + 10 + 4, "快速模式缩减签名和缓存轮次");
   assert.ok(jobA.perf.avgMs >= 0 && jobA.perf.samples === 21);
   assert.ok(jobA.perf.avgTtftMs !== null && jobA.perf.avgTtftMs >= 0, "流式请求应记录首字延迟 TTFT");
+  assert.equal(jobA.perf.avgTps, null, "回答不是只有一两个词，就是一下子全到，都不算速度");
   assert.ok(jobA.usage && jobA.usage.input > 0 && jobA.usage.output > 0 && jobA.usage.estUsd >= 0);
 
-  const startB = await call("api/jobs", { method: "POST", body: { target: { provider: "relay", model: "claude-sonnet-5-6", via: "direct" }, checks: ["injection", "cache"], mode: "quick" } });
+  const startB = await call("api/jobs", { method: "POST", body: { target: { provider: "relay", model: "llama-5", via: "direct" }, checks: ["injection", "cache"], mode: "quick" } });
   const jobB = await finish(startB.json.id);
+  assert.ok(jobB.usage.total > 0 && jobB.usage.estUsd === null, "不认识的型号没有官价");
+  assert.match(readFileSync((await call(`api/jobs/${jobB.id}/export`, { method: "POST" })).json.path, "utf8"), /按官价估算 —/);
 
   assert.equal((await call("api/compare", { method: "POST", body: { ids: [jobA.id, jobA.id] } })).status, 400);
   const cmp = await call("api/compare", { method: "POST", body: { ids: [jobA.id, jobB.id] } });
   assert.equal(cmp.status, 200, cmp.text);
   assert.match(cmp.json.markdown, /# 中转站横向对比：/);
   assert.match(cmp.json.markdown, /平均首字延迟 \(TTFT\)/);
+  assert.match(cmp.json.markdown, /\| 本次消耗 \(估算官价\) \| [\d,]+ tok \(约 \$[\d.]+\) \| [\d,]+ tok \(—\) \|/, "不能把不认识的型号写成 $0");
   assert.match(readFileSync(cmp.json.path, "utf8"), /claude-opus-5-6/);
 });
 

@@ -10,6 +10,7 @@ import * as ability from "../lib/probes/ability.mjs";
 import * as cache from "../lib/probes/cache.mjs";
 import * as genuine from "../lib/probes/genuine.mjs";
 import * as injection from "../lib/probes/injection.mjs";
+import { QUESTIONS } from "../lib/probes/official.mjs";
 import { chooseVia, overall } from "../lib/runner.mjs";
 import { startMock } from "./mock-relay.mjs";
 
@@ -18,8 +19,8 @@ const options = { skip: claude ? false : "没有安装 Claude Code", concurrency
 const step = () => {};
 const loadBank = async () => ({ builtAt: "测试", analyze: () => ({ decision: "scored", probability: 0.9, results: [{ model: "claude-opus-5-6", display_name: "claude-opus-5-6", family_name: "", probability: 0.9 }] }) });
 
-async function withAgent(mode, fn, key) {
-  const mock = await startMock(mode);
+async function withAgent(mode, fn, { key, ...pace } = {}) {
+  const mock = await startMock(mode, pace);
   const dataDir = mkdtempSync(join(tmpdir(), "relay-agent-"));
   const target = { baseUrl: mock.url, api: "anthropic", key: key || mock.key, model: "claude-opus-5-6", headers: {} };
   const client = createAgentClient(target, { claude, dataDir, timeoutMs: 30_000 });
@@ -75,7 +76,13 @@ test("Claude Code agent", options, async (t) => {
     })],
     ["密钥错误：给出 401，不泄露密钥", () => withAgent("honest", async (ctx) => {
       await assert.rejects(ctx.client.send({ messages: [{ role: "user", content: "hi" }] }), (e) => e.status === 401 && !e.message.includes("sk-bad-key"));
-    }, "sk-bad-key")],
+    }, { key: "sk-bad-key" })],
+    ["测速：思考藏着时，首字不用等思考结束，速度也不虚高", () => withAgent({}, async (ctx) => {
+      const { ttftMs, tps, usage } = await ctx.client.send({ messages: [{ role: "user", content: `${QUESTIONS.at(-1).q}\n\nANSWER: <answer>` }], effort: "high" });
+      assert.ok(usage.thinking > 2500, "先思考一秒多");
+      assert.ok(ttftMs > 100 && ttftMs < 1200, `真实是 200 毫秒，量到 ${ttftMs}`);
+      assert.ok(tps > 400 && tps < 5000, `真实是每秒 2000，量到 ${tps}`);
+    }, { delay: 200, tps: 2000 })],
   ];
   // Windows 同时拉起数十个 claude.exe 容易触发系统资源争抢，分批跑更稳。
   const batch = process.platform === "win32" ? 2 : cases.length;
@@ -84,22 +91,59 @@ test("Claude Code agent", options, async (t) => {
   }
 });
 
-test("Claude Code 没有留下会话时只是报错，不会连累整个插件", async () => {
+/** 冒充 Claude Code：读完提问后运行 play，它用 say 打出一行行事件。 */
+function withFake(play) {
   const dataDir = mkdtempSync(join(tmpdir(), "relay-agent-"));
-  const payload = JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "OK", usage: { input_tokens: 5, output_tokens: 1 } });
-  const fake = join(dataDir, process.platform === "win32" ? "claude.cmd" : "claude");
-  if (process.platform === "win32") {
-    const js = join(dataDir, "fake-claude.mjs");
-    writeFileSync(js, `process.stdin.resume(); process.stdin.on("end", () => console.log(${JSON.stringify(payload)}));\n`);
-    writeFileSync(fake, `@echo off\r\n"${process.execPath}" "${js}" %*\r\n`);
-  } else {
-    writeFileSync(fake, `#!/bin/sh\ncat > /dev/null\necho '${payload}'\n`);
-    chmodSync(fake, 0o755);
-  }
-  const client = createAgentClient({ baseUrl: "http://127.0.0.1:1", api: "anthropic", key: "k", model: "claude-opus-5-6", headers: {} }, { claude: fake, dataDir });
-  const messages = [{ role: "user", content: "hi" }];
+  const js = join(dataDir, "fake-claude.mjs");
+  const win = process.platform === "win32";
+  const claude = join(dataDir, win ? "claude.cmd" : "claude");
+  writeFileSync(js, `const say = (event) => process.stdout.write(JSON.stringify(event) + "\\n");\nconst sleep = (ms) => new Promise((r) => setTimeout(r, ms));\nprocess.stdin.resume().on("end", ${play});\n`);
+  writeFileSync(claude, win ? `@echo off\r\n"${process.execPath}" "${js}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${js}" "$@"\n`);
+  if (!win) chmodSync(claude, 0o755);
+  return createAgentClient({ baseUrl: "http://127.0.0.1:1", api: "anthropic", key: "k", model: "claude-opus-5-6", headers: {} }, { claude, dataDir });
+}
+const messages = [{ role: "user", content: "hi" }];
+
+test("Claude Code 没有留下会话时只是报错，不会连累整个插件", async () => {
+  const client = withFake(() => say({ type: "result", subtype: "success", is_error: false, result: "OK", usage: { input_tokens: 5, output_tokens: 1 } }));
   assert.equal((await client.send({ messages })).turn, null);
   await assert.rejects(client.send({ messages, keep: true }), /没有留下会话/);
+  client.close();
+});
+
+test("测速：Claude Code 启动慢、出错重试都不算进首字；很长的回答不会撞上大小上限", async () => {
+  const client = withFake(async () => {
+    await sleep(500);
+    say({ type: "system", subtype: "init" });
+    say({ type: "system", subtype: "api_retry", retry_delay_ms: 500 });
+    await sleep(900);
+    // 9 MB 的实时事件，比 8 MB 的上限还多。
+    for (let i = 0; i < 90; i++) say({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "x".repeat(100_000) } } });
+    say({ type: "result", subtype: "success", is_error: false, result: "OK", usage: { input_tokens: 5, output_tokens: 1 } });
+  });
+  const { ttftMs, tps } = await client.send({ messages });
+  assert.ok(ttftMs > 200 && ttftMs < 800, `真实是 400 毫秒，量到 ${ttftMs}`);
+  assert.equal(tps, null, "只回一个词，不算速度");
+  client.close();
+});
+
+test("测速：流里夹着坏数据不会让插件退出；半路报错又重来的，不给速度", async () => {
+  const client = withFake(async () => {
+    const stream = (event) => say({ type: "stream_event", event });
+    say({ type: "system", subtype: "init" });
+    stream({ type: "message_start" });
+    stream({ type: { toString: 1 } });
+    for (let i = 0; i < 10; i++) {
+      stream({ type: "content_block_delta", delta: { type: "text_delta", text: "x".repeat(100) } });
+      await sleep(20);
+    }
+    // 真的 Claude Code 也是这样：补一个 message_stop，然后改用非流式重来，没有 message_delta，也不说自己重试了。
+    stream({ type: "message_stop" });
+    say({ type: "result", subtype: "success", is_error: false, result: "OK", usage: { input_tokens: 5, output_tokens: 300 } });
+  });
+  const { ttftMs, tps } = await client.send({ messages });
+  assert.ok(ttftMs !== null);
+  assert.equal(tps, null);
   client.close();
 });
 

@@ -81,6 +81,9 @@ function untilText(iso) {
   return minutes < 1410 ? `还有 ${Math.round(minutes / 60)} 小时` : `还有 ${Math.round(minutes / 1440)} 天`;
 }
 
+/** 子元素里可以混着数组和空值（没有就不画）。摊平后要去掉空的，不然页面上会露出“null”。 */
+const solid = (children) => children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false);
+
 // 中转站返回的内容不可信：页面上一律用 textContent，不拼 HTML。
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -90,7 +93,7 @@ function el(tag, props = {}, ...children) {
     else if (key in node && key !== "role") node[key] = value;
     else node.setAttribute(key, value);
   }
-  node.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+  node.append(...solid(children));
   return node;
 }
 
@@ -171,13 +174,20 @@ function roll(node, text) {
   });
 }
 
+/** 内容没变就不重画，正在看、正在选的地方才不会跳。 */
+const quietly = (node, key, draw) => {
+  if (node.dataset.of === key) return;
+  node.dataset.of = key;
+  node.replaceChildren(...solid(draw()));
+};
+
 /** 换文字：旧的往上淡出，新的从下面浮上来。内容没变就不动。 */
 function swap(node, content, key = String(content), delay = 0) {
   if (node.dataset.key === key) return;
   const first = node.dataset.key === undefined;
   node.dataset.key = key;
   const put = () => {
-    node.replaceChildren(...[content].flat().filter((c) => c !== null && c !== undefined && c !== false));
+    node.replaceChildren(...solid([content]));
     fresh(node);
   };
   for (const running of node.getAnimations()) running.cancel();

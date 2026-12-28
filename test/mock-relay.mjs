@@ -137,9 +137,12 @@ function createUpstream(flags) {
   return { check, answer, readBack: (messages, model) => readBack(messages, actual(model), ++turn % (flags.accounts ?? 1)) };
 }
 
-/** delay：每个回复等多久。可以是毫秒数，也可以是 (系统提示词, 用户消息) => 毫秒。 */
-export async function startMock(mode = "honest", { delay = 0 } = {}) {
-  const options = { delay };
+/**
+ * delay：每个回复等多久。可以是毫秒数，也可以是 (系统提示词, 用户消息) => 毫秒。
+ * tps：流式回复每秒写多少个 token，思考时什么都不传，和官方默认的一样；0 是一下子全发出来。
+ */
+export async function startMock(mode = "honest", { delay = 0, tps = 0 } = {}) {
+  const options = { delay, tps };
   const seen = new Set();
   const calls = [];
   let open = 0; // 正在处理的请求数，超过 flags.parallel 就回 429
@@ -203,23 +206,35 @@ export async function startMock(mode = "honest", { delay = 0 } = {}) {
     const model = body.model;
     if (anthropic) {
       const { blocks, thought, output } = upstream.answer(body, user, out.text ?? "");
+      // 答案前面补上过程，让正文的长短和上报的 token 数对得上（英文大约 4 个字母一个 token），量速度才像真的。
+      if (/^ANSWER/.test(out.text)) out.text = "I check this step again. ".repeat(Math.max(0, Math.floor(((output - thought) * 4 - out.text.length) / 25))) + out.text;
       const content = [...blocks, out.tool ? { type: "tool_use", name: out.tool.name, input: out.tool.args } : { type: "text", text: out.text }];
       const usage = { input_tokens: input - (cacheable ? tokens(system) : 0), cache_read_input_tokens: cached, cache_creation_input_tokens: cacheable && !hit ? tokens(system) : 0, output_tokens: output, output_tokens_details: { thinking_tokens: thought } };
       const whole = { id: "msg_mock", type: "message", role: "assistant", model, content, stop_reason: out.tool ? "tool_use" : "end_turn", stop_sequence: null, usage };
       if (!body.stream) return reply(200, whole);
       res.writeHead(200, { "content-type": "text/event-stream" });
       const emit = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+      let written = 0;
+      const from = performance.now();
+      const write = async (count) => {
+        written += count;
+        if (options.tps) await new Promise((r) => setTimeout(r, from + (written / options.tps) * 1000 - performance.now()));
+      };
       emit("message_start", { message: { ...whole, content: [], stop_reason: null } });
-      content.forEach((block, index) => {
-        const [start, delta] = {
+      for (const [index, block] of content.entries()) {
+        const parts = (options.tps && block.text?.match(/[\s\S]{1,40}/g)) || [block.text];
+        const [start, ...deltas] = {
           thinking: () => [{ type: "thinking", thinking: "", signature: "" }, { type: "signature_delta", signature: block.signature }],
-          text: () => [{ type: "text", text: "" }, { type: "text_delta", text: block.text }],
+          text: () => [{ type: "text", text: "" }, ...parts.map((text) => ({ type: "text_delta", text }))],
           tool_use: () => [{ ...block, id: "toolu_mock", input: {} }, { type: "input_json_delta", partial_json: JSON.stringify(block.input) }],
         }[block.type]();
         emit("content_block_start", { index, content_block: start });
-        emit("content_block_delta", { index, delta });
+        for (const delta of deltas) {
+          await write(block.type === "thinking" ? thought : (output - thought) / deltas.length);
+          emit("content_block_delta", { index, delta });
+        }
         emit("content_block_stop", { index });
-      });
+      }
       emit("message_delta", { delta: { stop_reason: whole.stop_reason, stop_sequence: null }, usage: { output_tokens: output, output_tokens_details: usage.output_tokens_details } });
       emit("message_stop", {});
       return res.end();

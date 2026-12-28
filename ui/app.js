@@ -153,26 +153,25 @@ function sayChecks() {
   checks.say(faceOf(plan()));
 }
 
-/** 估算勾选项目的大致 token 与官价范围（美元），帮助用户决定跑快速档还是完整档。 */
-function estimateRun() {
-  const m = String(model.value || "").toLowerCase();
-  const price = /opus|fable|mythos/.test(m) ? [15, 75] : /haiku/.test(m) ? [0.8, 4] : /sonnet/.test(m) ? [3, 15] : /deepseek|qwen|glm|kimi|minimax/.test(m) ? [0.6, 2.4] : /gemini/.test(m) ? [1.25, 10] : [2.5, 10];
-  let inTok = 0;
-  let outTok = 0;
-  for (const c of plan()) {
-    if (c.id === "injection") { inTok += 3000; outTok += 500; }
-    if (c.id === "cache") { inTok += quickMode ? 12000 : 14000; outTok += 120; }
-    if (c.id === "fingerprint") {
-      if (signable()) { inTok += quickMode ? 3500 : 9000; outTok += quickMode ? 2200 : 5800; }
-      else { inTok += 1200; outTok += 1600; }
-    }
-    if (c.id === "ability") { inTok += 4500; outTok += 14000; }
-  }
-  const usd = (inTok * price[0] + outTok * price[1]) / 1e6;
-  const low = Math.max(0.01, usd * 0.7);
-  const high = Math.max(0.02, usd * 1.4);
+/** 每个型号的预估由服务来算，价格表只有那边一份。问过的记在这里，还没回来的先记着那次请求。 */
+const quotes = new Map();
+const quoteKey = () => String(new URLSearchParams({ model: model.value, api: via.value.split(":")[1] || "" }));
+function loadQuote() {
+  const key = quoteKey();
+  if (!quotes.has(key)) quotes.set(key, api(`estimate?${key}`).catch(() => null).then((quote) => quotes.set(key, quote)));
+  return quotes.get(key);
+}
+
+/** 勾选的项目大概要输出多少 token、按官价多少钱，帮助用户决定跑快速档还是完整档。 */
+function sayEstimate() {
+  const quote = quotes.get(quoteKey())?.[quickMode ? "quick" : "full"];
+  if (!quote || !model.value || !picks.size) return "";
+  const sum = (name) => plan().reduce((total, c) => total + quote[c.id][name], 0);
+  const usd = sum("usd");
   const fmt = (v) => `$${v.toFixed(v < 1 ? 2 : 1)}`;
-  return { outTok, range: `${fmt(low)}–${fmt(high)}` };
+  // 不认识的型号没有价格，只说用量。
+  const price = plan().some((c) => quote[c.id].usd === null) ? "" : `（按官价约 ${fmt(Math.max(0.01, usd * 0.7))}–${fmt(Math.max(0.02, usd * 1.4))}，具体看中转站倍率）`;
+  return `预计输出约 ${short(sum("output"))} token${price}。`;
 }
 
 function setQuickMode(next) {
@@ -204,7 +203,7 @@ const latest = guard(async () => {
 
 async function open(id) {
   const turn = ++asked;
-  const next = id ? await api(`jobs/${id}`) : null;
+  const next = id ? await api(`jobs/${id}`) : (await loadQuote(), null);
   if (turn !== asked) return; // 又选了别的，这个结果不要了
   job = next;
   render(9);
@@ -324,8 +323,8 @@ function renderCheck(stagger) {
 
   if (!job) {
     roll(planned, String(total()));
-    const est = picks.size ? estimateRun() : null;
-    const estText = est ? `预计输出约 ${short(est.outTok)} token（按官价约 ${est.range}，具体看中转站倍率）。` : "";
+    if (!quotes.has(quoteKey())) loadQuote().then(() => render());
+    const estText = sayEstimate();
     swap($("title"), picks.size ? idleTitle : "先选至少一项检测", picks.size ? "idle" : "none");
     swap($("caption"), providerNow()
       ? `${before(providerNow().name)}还没有测过这个模型。${quickMode ? "快速体检跳过高消耗智商题，约 1 分钟。" : ""}${estText}`
@@ -341,7 +340,7 @@ function renderCheck(stagger) {
     const perfParts = [];
     if (job.perf?.avgTtftMs != null) perfParts.push(`平均首字 ${msText(job.perf.avgTtftMs)}`);
     if (job.perf?.avgTps != null) perfParts.push(`${job.perf.avgTps} tok/s`);
-    const costPart = job.usage ? `消耗 ${short(job.usage.total)} token（按官价估算约 ${money(job.usage.estUsd || 0)}）` : "";
+    const costPart = job.usage ? `消耗 ${short(job.usage.total)} token${job.usage.estUsd === null ? "" : `（按官价估算约 ${money(job.usage.estUsd)}）`}` : "";
     const meta = [perfParts.join(" · "), costPart].filter(Boolean).join("；");
     swap($("title"), verdict());
     swap($("caption"), `${job.target.model}，由 ${job.target.via === "agent" ? "Claude Code" : `直连 ${APIS[job.target.api]}`} ${job.mode === "quick" ? "快速体检" : "检测"}。${day(job.createdAt)}，${trace.length || job.requests} 次请求${job.elapsed ? `，用时 ${seconds(job.elapsed)}` : ""}${meta ? `。${meta}` : ""}。`);
@@ -491,7 +490,7 @@ function compareSection([a, b]) {
     ["平均首字 (TTFT)", msText(a.perf?.avgTtftMs), msText(b.perf?.avgTtftMs)],
     ["生成速度 (TPS)", a.perf?.avgTps != null ? `${a.perf.avgTps} tok/s` : "—", b.perf?.avgTps != null ? `${b.perf.avgTps} tok/s` : "—"],
     ["平均单次耗时", msText(a.perf?.avgMs), msText(b.perf?.avgMs)],
-    ["本次检测消耗", a.usage ? `${short(a.usage.total)} tok · 约 ${money(a.usage.estUsd || 0)}` : "—", b.usage ? `${short(b.usage.total)} tok · 约 ${money(b.usage.estUsd || 0)}` : "—"],
+    ["本次检测消耗", ...[a, b].map(({ usage }) => (usage ? [`${short(usage.total)} tok`, usage.estUsd !== null && `约 ${money(usage.estUsd)}`].filter(Boolean).join(" · ") : "—"))],
   ];
   return el("section", { className: "section compare-panel" },
     el("header", {}, el("div", {}, el("h3", {}, "双站横向对比"), el("p", { className: "hint" }, `${day(a.createdAt)} vs ${day(b.createdAt)}`))),

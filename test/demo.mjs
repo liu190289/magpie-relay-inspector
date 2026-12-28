@@ -10,7 +10,7 @@ import { poolPanel, sites, startMock } from "./mock-relay.mjs";
 const between = (low, high) => low + Math.random() * (high - low);
 const patience = (system, user) => {
   if (/355/.test(user)) return between(2200, 3400);
-  if (/ANSWER: <answer>/.test(user)) return between(700, 4200);
+  if (/ANSWER: <answer>/.test(user)) return between(400, 1300);
   return system.length > 5000 ? between(500, 1100) : between(500, 1500);
 };
 
@@ -76,10 +76,13 @@ const speed = { injection: () => [1800, 4600], fingerprint: (i) => (i < 6 ? [110
 readdirSync(join(dataDir, "reports")).forEach((file, i) => {
   const path = join(dataDir, "reports", file);
   const job = JSON.parse(readFileSync(path, "utf8"));
-  for (const check of job.checks) check.trace.forEach((t, i) => (t.ms = Math.round(between(...speed[check.id](i)))));
+  for (const check of job.checks) check.trace.forEach((t, i) => {
+    t.ms = Math.round(between(...speed[check.id](i)));
+    if (t.ttftMs !== null) Object.assign(t, { ttftMs: Math.round(between(700, 1600)), tps: t.usage?.output > 50 ? Number(between(80, 140).toFixed(1)) : null });
+  });
   Object.assign(job, { elapsed: 148_000 + i * 21_000, createdAt: new Date(Date.now() - (i + 1) * 5.3 * 3600_000).toISOString() });
   job.target.via = "agent";
   writeFileSync(path, JSON.stringify(job));
 });
-for (const mock of [honest, cheat, fresh]) mock.options.delay = patience;
+for (const mock of [honest, cheat, fresh]) Object.assign(mock.options, { delay: patience, tps: 1500 });
 console.log(`演示已启动：http://127.0.0.1:${port}/?provider=fresh`);

@@ -163,11 +163,6 @@ function quotaGroup(r) {
   ];
 }
 
-const quietly = (node, key, draw) => {
-  if (node.dataset.of === key) return;
-  node.dataset.of = key;
-  node.replaceChildren(...draw().flat(Infinity));
-};
 function renderUsageDetails() {
   const { rows } = usage;
   const limited = rows.filter((r) => r.pool || r.limits.length);
